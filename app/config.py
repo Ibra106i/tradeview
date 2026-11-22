@@ -1,0 +1,88 @@
+"""Settings loaded from environment / .env.
+
+Secrets are never hardcoded: everything comes from the process environment or a
+gitignored ``.env`` file at the project root.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+CAPABILITIES: tuple[str, ...] = ("candles", "quote", "corporate_actions")
+
+
+class Settings(BaseSettings):
+    """Runtime configuration. Env var names are the field names upper-cased."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    data_dir: Path = Field(default=PROJECT_ROOT / "data")
+
+    # Fallback chains (ordered, comma separated). First element is the primary.
+    provider_chain: str = "yfinance,alpaca"
+    provider_chain_candles: str | None = None
+    provider_chain_quote: str | None = None
+    provider_chain_actions: str | None = None
+
+    # Circuit breaker
+    breaker_failure_threshold: int = 3
+    breaker_cooldown_seconds: float = 60.0
+
+    # Alpaca (optional; provider disables itself when unset)
+    alpaca_key_id: str | None = None
+    alpaca_secret: str | None = None
+    alpaca_feed: str = "iex"
+    alpaca_rate_limit_per_minute: int = 200
+
+    http_timeout_seconds: float = 20.0
+
+    @field_validator("data_dir")
+    @classmethod
+    def _resolve_data_dir(cls, value: Path) -> Path:
+        value = Path(value)
+        if not value.is_absolute():
+            value = (PROJECT_ROOT / value).resolve()
+        return value
+
+    @field_validator("alpaca_key_id", "alpaca_secret", mode="before")
+    @classmethod
+    def _blank_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    def chains(self) -> dict[str, list[str]]:
+        """Ordered provider names per capability. Blank entries are dropped."""
+        result: dict[str, list[str]] = {}
+        defaults = _split_chain(self.provider_chain)
+        overrides = {
+            "candles": self.provider_chain_candles,
+            "quote": self.provider_chain_quote,
+            "corporate_actions": self.provider_chain_actions,
+        }
+        for capability in CAPABILITIES:
+            override = overrides[capability]
+            result[capability] = _split_chain(override) if override else list(defaults)
+        return result
+
+
+def _split_chain(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [part.strip().lower() for part in raw.split(",") if part.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Process-wide cached settings."""
+    return Settings()
