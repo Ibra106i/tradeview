@@ -104,8 +104,9 @@ from the docs above, not from a live response.
     differ slightly (yfinance treats `end` as exclusive); the local slice is what
     is guaranteed.
 16. **Watchlists** are single-user (no auth). Duplicate names → 409, missing
-    watchlist → 404, unknown item removal → 404. There is no `DELETE /watchlists/{id}`
-    because the spec does not list it.
+    watchlist → 404, unknown item removal → 404. `DELETE /watchlists/{id}` and
+    `PATCH /watchlists/{id}` were added for the Tradeview UI so lists can be
+    renamed and removed.
 17. **yfinance limits are documentation, not enforcement**: the provider advertises
     ~7 days for 1m and ~60 days for 5m/15m/1h, but does not reject larger requests —
     Yahoo truncates. Intraday backfill is therefore meant to run repeatedly.
@@ -128,3 +129,43 @@ from the docs above, not from a live response.
 * No trading calendar means a Monday holiday is invisible unless it creates a >4 day
   daily hole.
 * The backend is read-through cached; there is no background refresh worker.
+
+---
+
+## 4. Tradeview frontend
+
+The terminal is served by the same FastAPI app at `/`; no separate dev server or
+build step is involved. The browser loads plain ES modules from `/static/js`.
+
+**Chart engine.** `app/web/js/chart.js` renders to a single `<canvas>` with device
+pixel ratio scaling. It owns layout (main pane, volume, RSI, MACD), zoom/pan/pinch,
+crosshair + OHLC tooltip, drawings and PNG export. Indicators are computed once per
+data change and cached (`indicatorCache`) so panning is cheap. No chart library,
+CDN or local dependency is used. Weekly and monthly timeframes are built in
+`indicators.js` (`aggregateCandles`) from daily history, so they need no extra
+provider support; axis labels switch to year-qualified dates for those ranges.
+Dates and tooltips are rendered in `America/New_York`, because daily bars are
+stamped at ET midnight — formatting them in the browser's local zone would show
+the previous day to users west of ET.
+
+**State.** `app/web/js/store.js` is a tiny observable store persisted to
+`localStorage` under `tradeview.*`. Chart preferences, drawings, alerts and a
+watchlist cache survive reloads. Server watchlists remain the source of truth when
+reachable; the local copy is the offline fallback.
+
+**Free data only.** Every quote is flagged delayed. Sector/index heatmaps use real
+tradable ETF proxies (`XLK`, `XLF`, `SPY`, `QQQ`, …) rather than invented indices,
+so clicking a tile opens a real chart. The curated universe in
+`app/data/universe.json` has 301 stocks and 113 ETFs and deliberately contains no
+crypto, futures or options. Live search still accepts any valid US ticker.
+
+**Responsive behaviour.** Four layouts are handled in CSS: widescreen (right panel
+docked), laptop (narrower columns), tablet (right panel becomes an overlay drawer,
+watchlist stays), and phone (single column, bottom nav, watchlist drawer, drawing
+rail along the bottom). The chart toolbar wraps below 1024 px so no control is
+clipped.
+
+**Performance choices.** The batch quote endpoint is chunked at 100 symbols and
+cached server-side for 10 s. Markets sectors/movers are prefetched once at boot and
+cached client-side for 90 s, so the Markets page paints instantly while it refreshes
+in the background. Chart requests are aborted when the symbol or timeframe changes.

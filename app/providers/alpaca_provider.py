@@ -1,9 +1,15 @@
 """Alpaca market data provider (REST via httpx, no SDK).
 
 Free "Basic" plan facts (verified against docs.alpaca.markets, see NOTES.md):
-  * equities feed = ``iex`` only (single venue, ~2.5% of volume)
-  * history since 2016, but timestamps within the latest 15 minutes are refused
-  * 200 requests/minute per account -> enforced here with a token bucket
+  * equities feed = ``iex`` only (a single venue)
+  * history since 2016-01-01, and timestamps within the latest 15 minutes are refused
+  * 200 requests/minute per account
+
+The limiter uses a deliberately small burst capacity: with capacity equal to the
+whole per-minute budget, an idle client could spend 200 tokens instantly and then
+another 200 over the following minute, i.e. ~2x the documented limit in a rolling
+minute. Small capacity + continuous refill keeps any 60 s window at or under the
+limit.
 
 When ``ALPACA_KEY_ID``/``ALPACA_SECRET`` are absent the provider registers as
 disabled instead of crashing.
@@ -14,12 +20,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 import httpx
 
 from app.models import (
+    AdjustmentBasis,
     Candle,
     CorporateAction,
     ProviderCapabilities,
@@ -33,14 +40,11 @@ from app.providers.base import MarketDataProvider, ProviderError
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://data.alpaca.markets"
-MAX_LOOKBACK_DAYS: dict[str, int] = {
-    Timeframe.M1.value: 365 * 5,
-    Timeframe.M5.value: 365 * 5,
-    Timeframe.M15.value: 365 * 5,
-    Timeframe.H1.value: 365 * 5,
-    Timeframe.D1.value: 365 * 10,
-}
+# Documented floor for every Alpaca historical endpoint, expressed as a date.
+HISTORY_START = datetime(2016, 1, 1, tzinfo=timezone.utc)
 _BAR_PAGE_LIMIT = 10_000
+# Small enough that burst + refill cannot exceed the per-minute budget.
+MAX_BURST = 5.0
 
 
 class TokenBucket:
@@ -57,7 +61,9 @@ class TokenBucket:
         if rate_per_minute <= 0:
             raise ValueError("rate_per_minute must be positive")
         self.rate_per_second = rate_per_minute / 60.0
-        self.capacity = float(capacity if capacity is not None else rate_per_minute)
+        self.capacity = float(
+            capacity if capacity is not None else min(MAX_BURST, float(rate_per_minute))
+        )
         self._tokens = self.capacity
         self._updated = clock()
         self._clock = clock
@@ -78,10 +84,13 @@ class TokenBucket:
         async with self._lock:
             while True:
                 self._refill()
-                if self._tokens >= tokens:
-                    self._tokens -= tokens
+                # Float refill can land a hair below 1.0 (e.g. 0.3s * 200/60),
+                # which would otherwise loop forever on microscopic sleeps.
+                if self._tokens >= tokens - 1e-9:
+                    self._tokens = max(0.0, self._tokens - tokens)
                     return
-                await self._sleep((tokens - self._tokens) / self.rate_per_second)
+                deficit = tokens - self._tokens
+                await self._sleep(deficit / self.rate_per_second + 1e-6)
 
 
 class AlpacaProvider(MarketDataProvider):
@@ -154,14 +163,17 @@ class AlpacaProvider(MarketDataProvider):
         return ProviderCapabilities(
             name=self.name,
             supported_timeframes=list(Timeframe),
-            max_lookback_days=dict(MAX_LOOKBACK_DAYS),
+            max_lookback_days={},
+            history_start=HISTORY_START,
+            # adjustment=raw is requested below, so nothing is pre-adjusted.
+            adjustment_basis=AdjustmentBasis.RAW,
             is_delayed=True,
             supports_quotes=True,
             supports_corporate_actions=True,
             notes=(
-                "Free Basic plan: IEX feed only (~2.5% of consolidated volume), "
-                "history since 2016, most recent 15 minutes unavailable, "
-                "200 REST calls/minute (token-bucket limited here)."
+                "Free Basic plan: IEX feed only (a single venue, not consolidated), "
+                "history from 2016-01-01, most recent 15 minutes unavailable, "
+                "200 REST calls/minute with a small burst window."
             ),
         )
 
@@ -207,6 +219,7 @@ class AlpacaProvider(MarketDataProvider):
                 provider=self.name,
                 fetched_at=fetched_at,
                 is_delayed=True,
+                adjustment_basis=AdjustmentBasis.RAW,
             )
             for bar in collected
         ]
@@ -237,6 +250,7 @@ class AlpacaProvider(MarketDataProvider):
             provider=self.name,
             fetched_at=utc_now(),
             is_delayed=True,
+            adjustment_basis=AdjustmentBasis.RAW,
         )
 
     async def get_corporate_actions(self, symbol: str) -> list[CorporateAction]:
@@ -270,6 +284,7 @@ class AlpacaProvider(MarketDataProvider):
                         provider=self.name,
                         fetched_at=fetched_at,
                         is_delayed=False,
+                        adjustment_basis=AdjustmentBasis.RAW,
                     )
                 )
 
@@ -287,6 +302,7 @@ class AlpacaProvider(MarketDataProvider):
                     provider=self.name,
                     fetched_at=fetched_at,
                     is_delayed=False,
+                    adjustment_basis=AdjustmentBasis.RAW,
                 )
             )
 

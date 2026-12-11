@@ -3,10 +3,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "terminal"
-version = "0.1.0"
-description = "Phase 1 backend core for a free-data US equity trading terminal"
+name = "tradeview"
+version = "0.3.0"
+description = "A personal, Rust-optimized alternative to TradingView: pro charts, multi-exchange screener and a fast native market-data spine"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Ibra106i" }]
 requires-python = ">=3.11"
+keywords = ["trading", "charts", "market-data", "rust", "fastapi", "tradingview"]
 dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
@@ -15,13 +19,17 @@ dependencies = [
     "pydantic-settings>=2.2",
     "pandas>=2.2",
     "pyarrow>=15",
-    "duckdb>=0.10",
     "python-dotenv>=1.0",
     "yfinance>=0.2.40",
+    "exchange_calendars==4.13.3",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.urls]
+Homepage = "https://github.com/Ibra106i/tradeview"
+Source = "https://github.com/Ibra106i/tradeview"
 
 [tool.setuptools.packages.find]
 include = ["app*", "scripts*"]
@@ -30,3 +38,7 @@ include = ["app*", "scripts*"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning"]
+markers = [
+    "live: hits the real network; run with -m live and expect rate limiting",
+]
+addopts = "-m 'not live'"

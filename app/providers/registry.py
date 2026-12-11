@@ -18,7 +18,12 @@ from enum import Enum
 from typing import Any
 
 from app.models import Candle, CorporateAction, Quote, Timeframe, utc_now
-from app.providers.base import AllProvidersFailed, MarketDataProvider, ProviderError
+from app.providers.base import (
+    AllProvidersFailed,
+    MarketDataProvider,
+    ProviderEmptyError,
+    ProviderError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -218,6 +223,7 @@ class ProviderRegistry:
         capability: str,
         method: str,
         *args: Any,
+        require_bars: bool = False,
     ) -> Any:
         errors: list[ProviderError] = []
         chain = self.enabled_chain(capability)
@@ -238,6 +244,12 @@ class ProviderRegistry:
 
             try:
                 result = await getattr(provider, method)(*args)
+                if require_bars and capability == "candles" and not result:
+                    raise ProviderEmptyError(
+                        provider.name,
+                        "empty response for a range with expected NYSE sessions "
+                        f"({args[2].isoformat()}..{args[3].isoformat()})",
+                    )
             except ProviderError as exc:
                 breaker.record_failure(str(exc))
                 errors.append(exc)
@@ -257,12 +269,58 @@ class ProviderRegistry:
 
     # --------------------------------------------------------------- methods
     async def get_candles(
-        self, symbol: str, timeframe: Timeframe, start, end
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        start,
+        end,
+        *,
+        require_bars: bool = False,
     ) -> list[Candle]:
-        return await self._execute("candles", "get_candles", symbol, timeframe, start, end)
+        """Fetch bars. ``require_bars`` turns an empty answer into a provider failure,
+        so it counts against the breaker and triggers fallback instead of being
+        mistaken for a closed market."""
+        return await self._execute(
+            "candles",
+            "get_candles",
+            symbol,
+            timeframe,
+            start,
+            end,
+            require_bars=require_bars,
+        )
 
     async def get_quote(self, symbol: str) -> Quote:
         return await self._execute("quote", "get_quote", symbol)
+
+    async def get_quotes(self, symbols: list[str]) -> dict[str, Quote]:
+        """Best-effort batch snapshots from the first provider that supports them.
+
+        Providers without a batch implementation are skipped; the quote service
+        falls back to per-symbol requests for anything still missing.
+        """
+        for provider in self.enabled_chain("quote"):
+            if not hasattr(provider, "get_quotes"):
+                continue
+            breaker = self.breakers[provider.name]
+            allowed, _reason = breaker.allow_request()
+            if not allowed:
+                continue
+            try:
+                result = await provider.get_quotes(symbols)  # type: ignore[attr-defined]
+            except ProviderError as exc:
+                breaker.record_failure(str(exc))
+                log.warning("%s.get_quotes failed: %s", provider.name, exc)
+                continue
+            except Exception as exc:  # noqa: BLE001 - never let a provider kill the request
+                error = ProviderError(provider.name, f"unexpected: {exc}")
+                breaker.record_failure(str(error))
+                log.exception("%s.get_quotes raised unexpectedly", provider.name)
+                continue
+            if result:
+                breaker.record_success()
+                return result
+        return {}
 
     async def get_corporate_actions(self, symbol: str) -> list[CorporateAction]:
         return await self._execute("corporate_actions", "get_corporate_actions", symbol)
@@ -285,6 +343,7 @@ class ProviderRegistry:
                     **snapshot,
                     "enabled": provider.enabled,
                     "is_delayed": caps.is_delayed,
+                    "adjustment_basis": caps.adjustment_basis.value,
                     "supported_timeframes": [tf.value for tf in caps.supported_timeframes],
                     "capabilities": caps.model_dump(mode="json"),
                 }

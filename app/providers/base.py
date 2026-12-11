@@ -22,6 +22,13 @@ class ProviderError(Exception):
         super().__init__(f"{provider}: {message}")
 
 
+class ProviderEmptyError(ProviderError):
+    """A provider answered successfully but with no bars for a range in which the
+    exchange was open, so bars should have existed. This is a failure, not a
+    "market was closed" fact, and must never be written to the coverage ledger.
+    """
+
+
 class AllProvidersFailed(Exception):
     """Every provider in the chain failed for one capability."""
 
@@ -42,7 +49,11 @@ class MarketDataProvider(ABC):
     async def get_candles(
         self, symbol: str, timeframe: Timeframe, start: datetime, end: datetime
     ) -> list[Candle]:
-        """RAW (unadjusted) bars, ascending by ts, inclusive of start, exclusive-ish of end."""
+        """Bars ascending by ts, inclusive of start, exclusive-ish of end.
+
+        The returned bars carry ``adjustment_basis`` describing whether the source
+        already split-adjusted them.
+        """
 
     @abstractmethod
     async def get_quote(self, symbol: str) -> Quote:

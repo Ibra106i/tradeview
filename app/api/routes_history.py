@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -23,6 +24,17 @@ class HistoryResponse(BaseModel):
     start: datetime
     end: datetime
     candles: list[Candle]
+    # True when every NYSE session in the provider-capable part of the request
+    # has at least one cached bar.
+    coverage_complete: bool
+    # Session windows inside the request with no cached bar, after the fetch.
+    missing_ranges: list[tuple[datetime, datetime]]
+    # The part of the request older than the provider's capability floor. It was
+    # deliberately not requested and is never marked covered.
+    out_of_capability: tuple[datetime, datetime] | None = None
+    # ok / stale / unavailable (adjusted requests), not_requested otherwise.
+    actions_status: str = "ok"
+    actions_applied: list[dict[str, Any]] = []
 
 
 @router.get("/history", response_model=HistoryResponse)
@@ -84,4 +96,9 @@ async def get_history(
         start=result.start,
         end=result.end,
         candles=result.candles,
+        coverage_complete=result.coverage_complete,
+        missing_ranges=result.missing_ranges,
+        out_of_capability=result.out_of_capability,
+        actions_status=result.actions_status,
+        actions_applied=result.actions_applied,
     )

@@ -1,0 +1,30 @@
+[package]
+name = "tv-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tradeview native server: fast cache-first market data API"
+
+[[bin]]
+name = "tradeview"
+path = "src/main.rs"
+
+[dependencies]
+tv-core = { path = "../tv-core" }
+anyhow = { workspace = true }
+arrow = "60"
+axum = "0.8"
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+futures = { workspace = true }
+parquet = "60"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "cookies"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "trace"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+urlencoding = "2"

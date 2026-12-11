@@ -4,6 +4,15 @@
 
 Intraday runs are meant to be repeated (e.g. hourly via cron): free sources keep
 only a few weeks of intraday bars, so the local cache is what accumulates.
+
+Exit codes (cron depends on these):
+
+    0  every symbol stored data, or was already genuinely up to date
+    1  a provider error (nothing could be fetched)
+    2  zero rows for a symbol whose request window has NYSE sessions
+       (i.e. it should have produced data and did not)
+
+"Up to date" and "failed" are printed as distinct per-symbol states.
 """
 
 from __future__ import annotations
@@ -18,6 +27,10 @@ from app.config import get_settings
 from app.main import build_runtime, configure_logging
 from app.models import Timeframe, utc_now, validate_symbol
 from app.providers.base import AllProvidersFailed
+
+EXIT_OK = 0
+EXIT_PROVIDER_ERROR = 1
+EXIT_NO_DATA = 2
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -50,15 +63,15 @@ async def backfill(symbols: list[str], timeframe: Timeframe, years: float) -> in
         f"data_dir={runtime.settings.data_dir}"
     )
 
-    exit_code = 0
+    exit_code = EXIT_OK
     total_added = 0
     try:
         for raw_symbol in symbols:
             try:
                 symbol = validate_symbol(raw_symbol)
             except ValueError as exc:
-                print(f"{raw_symbol}: SKIPPED ({exc})")
-                exit_code = 1
+                print(f"{raw_symbol}: FAILED (invalid symbol: {exc})")
+                exit_code = max(exit_code, EXIT_PROVIDER_ERROR)
                 continue
 
             before = runtime.history.rows_cached(symbol, timeframe)
@@ -71,22 +84,40 @@ async def backfill(symbols: list[str], timeframe: Timeframe, years: float) -> in
                     adjusted=False,  # storage is always raw
                 )
             except AllProvidersFailed as exc:
-                print(f"{symbol}: FAILED ({exc})")
-                exit_code = 1
+                print(f"{symbol}: FAILED (provider error) {exc}")
+                exit_code = max(exit_code, EXIT_PROVIDER_ERROR)
                 continue
 
             after = runtime.history.rows_cached(symbol, timeframe)
             added = after - before
             total_added += max(0, added)
+            missing = len(result.missing_ranges)
             providers = ",".join(result.providers) or "cache"
+
+            if missing and added == 0:
+                status = "FAILED"
+                exit_code = max(exit_code, EXIT_NO_DATA)
+            elif missing:
+                status = "PARTIAL"
+            elif added == 0:
+                status = "UP-TO-DATE"
+            else:
+                status = "OK"
+
             print(
-                f"{symbol}: +{added} rows (cache={after}, returned={len(result.candles)}, "
-                f"providers={providers}, stale={result.stale})"
+                f"{symbol}: {status} +{added} rows (cache={after}, "
+                f"returned={len(result.candles)}, providers={providers}, "
+                f"missing_sessions={missing}, stale={result.stale})"
             )
+            if result.missing_ranges:
+                for gap_start, gap_end in result.missing_ranges[:5]:
+                    print(
+                        f"    missing {gap_start.isoformat()}..{gap_end.isoformat()}"
+                    )
     finally:
         await runtime.aclose()
 
-    print(f"done: +{total_added} rows across {len(symbols)} symbol(s)")
+    print(f"done: +{total_added} rows across {len(symbols)} symbol(s) exit={exit_code}")
     return exit_code
 
 

@@ -8,11 +8,11 @@ import httpx
 import pandas as pd
 import pytest
 
-from app.models import Timeframe
+from app.models import AdjustmentBasis, Timeframe
+from app.providers import yfinance_provider
 from app.providers.alpaca_provider import AlpacaProvider, TokenBucket
 from app.providers.base import ProviderError
 from app.providers.yfinance_provider import YFinanceProvider
-from app.providers import yfinance_provider
 
 START = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
 END = datetime(2024, 1, 2, 14, 33, tzinfo=timezone.utc)
@@ -64,7 +64,7 @@ async def test_alpaca_bars_are_normalized_to_utc_candles_and_paginated():
     assert all(candle.ts.tzinfo is not None for candle in candles)
     assert all(candle.ts.utcoffset() == timedelta(0) for candle in candles)
     assert candles[0].ts == datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
-    # RAW data is requested, and the free IEX feed is used.
+    assert all(candle.adjustment_basis is AdjustmentBasis.RAW for candle in candles)
     assert "adjustment=raw" in requested_urls[0]
     assert "feed=iex" in requested_urls[0]
 
@@ -101,7 +101,8 @@ async def test_alpaca_http_error_becomes_provider_error():
     await provider.aclose()
 
 
-async def test_token_bucket_throttles_to_configured_rate():
+async def test_alpaca_rate_limiter_cannot_exceed_the_documented_window():
+    """D3(a): 230 calls must take at least 60 simulated seconds."""
     now = [0.0]
     sleeps: list[float] = []
 
@@ -109,13 +110,22 @@ async def test_token_bucket_throttles_to_configured_rate():
         sleeps.append(seconds)
         now[0] += seconds
 
-    bucket = TokenBucket(
-        60, capacity=1, clock=lambda: now[0], sleep=fake_sleep  # 1 token/second
-    )
-    await bucket.acquire()
-    await bucket.acquire()
+    bucket = TokenBucket(200, clock=lambda: now[0], sleep=fake_sleep)
+    assert bucket.capacity <= 10, "burst capacity must stay small"
 
-    assert sleeps and sleeps[0] == pytest.approx(1.0)
+    for _ in range(230):
+        await bucket.acquire()
+
+    assert now[0] >= 60.0, f"230 calls finished in {now[0]:.1f}s, faster than 200/min"
+    assert sum(sleeps) >= 60.0
+
+
+def test_alpaca_capabilities_use_a_date_floor_not_day_counts():
+    """D3(e): 2016-01-01 as a date, per the docs."""
+    caps = AlpacaProvider(None, None).capabilities()
+    assert caps.history_start == datetime(2016, 1, 1, tzinfo=timezone.utc)
+    assert caps.max_lookback_days == {}
+    assert caps.adjustment_basis is AdjustmentBasis.RAW
 
 
 def _yf_frame() -> pd.DataFrame:
@@ -153,6 +163,65 @@ async def test_yfinance_candles_normalized_and_utc(monkeypatch):
     assert candles[0].ts.utcoffset() == timedelta(0)
 
 
+def test_yfinance_declares_split_adjusted_basis_and_delayed_flag():
+    """D2(a)/D3(d): Yahoo pre-adjusts splits, and candles are delayed."""
+    caps = YFinanceProvider().capabilities()
+    assert caps.adjustment_basis is AdjustmentBasis.SPLIT_ADJUSTED
+    assert caps.is_delayed is True
+
+
+async def test_yfinance_candles_carry_split_adjusted_basis(monkeypatch):
+    monkeypatch.setattr(
+        yfinance_provider, "_fetch_history_frame", lambda *args, **kwargs: _yf_frame()
+    )
+    candles = await YFinanceProvider().get_candles("AAPL", Timeframe.D1, START, END)
+    assert all(c.is_delayed for c in candles)
+    assert all(c.adjustment_basis is AdjustmentBasis.SPLIT_ADJUSTED for c in candles)
+
+
+async def test_yfinance_quote_retries_once_and_hides_internal_keys(monkeypatch):
+    """D3(b): KeyError('currentTradingPeriod') must not leak to the caller."""
+    calls = {"n": 0}
+
+    def flaky(symbol):
+        calls["n"] += 1
+        raise KeyError("currentTradingPeriod")
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(yfinance_provider, "_fetch_fast_info", flaky)
+    monkeypatch.setattr(yfinance_provider.asyncio, "sleep", no_sleep)
+
+    with pytest.raises(ProviderError) as info:
+        await YFinanceProvider().get_quote("AAPL")
+
+    assert calls["n"] == 2, "must retry exactly once"
+    assert "currentTradingPeriod" not in str(info.value)
+    assert "snapshot unavailable" in str(info.value)
+
+
+async def test_yfinance_quote_succeeds_on_the_retry(monkeypatch):
+    calls = {"n": 0}
+
+    def once_flaky(symbol):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise KeyError("currentTradingPeriod")
+        return {"price": 342.56, "previous_close": 350.97, "open": 349.0,
+                "high": 351.0, "low": 340.0, "volume": 1_000_000.0}
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(yfinance_provider, "_fetch_fast_info", once_flaky)
+    monkeypatch.setattr(yfinance_provider.asyncio, "sleep", no_sleep)
+
+    quote = await YFinanceProvider().get_quote("AAPL")
+    assert quote.price == pytest.approx(342.56)
+    assert calls["n"] == 2
+
+
 async def test_yfinance_exceptions_become_provider_error(monkeypatch):
     def explode(*args, **kwargs):
         raise RuntimeError("Yahoo changed its HTML again")
@@ -183,3 +252,28 @@ def test_alpaca_provider_without_keys_is_disabled_not_crashing():
     provider = AlpacaProvider(None, None)
     assert provider.enabled is False
     assert provider.capabilities().supports_quotes is True
+
+
+async def test_alpaca_actions_carry_raw_basis():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "corporate_actions": {
+                    "forward_splits": [
+                        {"new_rate": 10.0, "old_rate": 1.0, "ex_date": "2024-06-10"}
+                    ],
+                    "cash_dividends": [{"rate": 0.10, "ex_date": "2024-06-11"}],
+                }
+            },
+        )
+
+    provider = _mock_alpaca(handler)
+    actions = await provider.get_corporate_actions("NVDA")
+    await provider.aclose()
+
+    splits = [a for a in actions if a.action_type == "split"]
+    dividends = [a for a in actions if a.action_type == "dividend"]
+    assert splits[0].ratio == pytest.approx(10.0)
+    assert dividends[0].cash_amount == pytest.approx(0.10)
+    assert all(a.adjustment_basis is AdjustmentBasis.RAW for a in actions)

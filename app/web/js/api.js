@@ -1,0 +1,109 @@
+/* Typed-ish client for the Tradeview API. */
+
+const TIMEOUT = 20000;
+
+async function request(path, { params, method = 'GET', body, signal } = {}) {
+  const url = new URL(path, window.location.origin);
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value === undefined || value === null || value === '') continue;
+      if (Array.isArray(value)) url.searchParams.set(key, value.join(','));
+      else url.searchParams.set(key, String(value));
+    }
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT);
+  const abort = () => controller.abort();
+  if (signal) signal.addEventListener('abort', abort, { once: true });
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      signal: controller.signal,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const payload = await res.json();
+      const d = payload.detail ?? payload.error;
+      if (typeof d === 'string') detail = d;
+      else if (d && typeof d === 'object') detail = d.message || detail;
+    } catch { /* ignore */ }
+    const error = new Error(detail);
+    error.status = res.status;
+    throw error;
+  }
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+export const api = {
+  history(symbol, tf, { start, end, adjusted = true, signal } = {}) {
+    return request('/history', {
+      params: { symbol, tf, start, end, adjusted: adjusted ? 'true' : 'false' },
+      signal,
+    });
+  },
+  quotes(symbols) {
+    return request('/quotes', { params: { symbols: symbols.join(',') } });
+  },
+  quote(symbol) {
+    return request('/quote', { params: { symbol } });
+  },
+  status(market) {
+    return request('/market/status', { params: market ? { market } : {} });
+  },
+  movers() {
+    return request('/market/movers');
+  },
+  sectors() {
+    return request('/market/sectors');
+  },
+  symbols(type) {
+    return request('/symbols', { params: { type } });
+  },
+  markets() {
+    return request('/symbols/markets');
+  },
+  directory(market, { type, q, limit = 10000, offset } = {}) {
+    return request('/symbols', { params: { market, type, q, limit, offset } });
+  },
+  search(q, limit = 12) {
+    return request('/symbols/search', { params: { q, limit } });
+  },
+  info(symbol) {
+    return request(`/symbols/${encodeURIComponent(symbol)}`);
+  },
+  profile(symbol) {
+    return request(`/profile/${encodeURIComponent(symbol)}`);
+  },
+  news(symbol) {
+    return request('/news', { params: symbol ? { symbol } : undefined });
+  },
+  watchlists() {
+    return request('/watchlists');
+  },
+  createWatchlist(name) {
+    return request('/watchlists', { method: 'POST', body: { name } });
+  },
+  renameWatchlist(id, name) {
+    return request(`/watchlists/${id}`, { method: 'PATCH', body: { name } });
+  },
+  deleteWatchlist(id) {
+    return request(`/watchlists/${id}`, { method: 'DELETE' });
+  },
+  addItem(id, symbol) {
+    return request(`/watchlists/${id}/items`, { method: 'POST', body: { symbol } });
+  },
+  removeItem(id, symbol) {
+    return request(`/watchlists/${id}/items/${encodeURIComponent(symbol)}`, { method: 'DELETE' });
+  },
+};
+
+export default api;

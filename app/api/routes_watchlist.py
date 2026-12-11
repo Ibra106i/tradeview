@@ -71,8 +71,7 @@ async def create_watchlist(payload: WatchlistCreate, request: Request) -> Watchl
 
 
 @router.post("/watchlists/{watchlist_id}/items", response_model=WatchlistOut)
-async def add_item(
-    watchlist_id: int, payload: WatchlistItemCreate, request: Request
+async def add_item(    watchlist_id: int, payload: WatchlistItemCreate, request: Request
 ) -> WatchlistOut:
     db = request.app.state.db
     try:
@@ -105,3 +104,36 @@ async def remove_item(
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "message": str(exc)}
         ) from exc
+
+
+@router.patch("/watchlists/{watchlist_id}", response_model=WatchlistOut)
+async def rename_watchlist(
+    watchlist_id: int, payload: WatchlistCreate, request: Request
+) -> WatchlistOut:
+    db = request.app.state.db
+    try:
+        return WatchlistOut(**db.rename_watchlist(watchlist_id, payload.name))
+    except WatchlistNotFound as exc:
+        raise HTTPException(
+            status_code=404, detail={"code": "not_found", "message": str(exc)}
+        ) from exc
+    except DuplicateWatchlist as exc:
+        raise HTTPException(
+            status_code=409, detail={"code": "duplicate_watchlist", "message": str(exc)}
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail={"code": "invalid_watchlist", "message": str(exc)}
+        ) from exc
+
+
+@router.delete("/watchlists/{watchlist_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_watchlist(watchlist_id: int, request: Request) -> Response:
+    db = request.app.state.db
+    try:
+        db.delete_watchlist(watchlist_id)
+    except WatchlistNotFound as exc:
+        raise HTTPException(
+            status_code=404, detail={"code": "not_found", "message": str(exc)}
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

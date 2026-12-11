@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070a08">
+  <meta name="description" content="Tradeview — a free-data US stock and ETF terminal with professional charts, watchlists, screening and market news.">
+  <title>Tradeview — US Equities &amp; ETFs</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M7 4v3m0 10v3M7 9h0M7 15h0"/><rect x="4.5" y="8" width="5" height="6" rx="1"/><path d="M17 3v4m0 10v4"/><rect x="14.5" y="8" width="5" height="9" rx="1"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.2 8.8l-2.1 4.3-4.3 2.1 2.1-4.3z"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    <symbol id="i-news" viewBox="0 0 24 24"><path d="M5 5h11a2 2 0 0 1 2 2v12H7a2 2 0 0 1-2-2z"/><path d="M18 9h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1M8 9h6M8 12h6M8 15h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.5-2L20 9M4 15l2.4 2a7 7 0 0 0 11.5-2"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5H5V6h5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.2a2.6 2.6 0 1 1 3.7 2.3c-.9.5-1.3 1-1.3 1.9M12 17h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></symbol>
+    <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></symbol>
+    <symbol id="i-trend" viewBox="0 0 24 24"><path d="M4 17l6-7 4 3 6-8"/><circle cx="4" cy="17" r="1.4"/><circle cx="20" cy="5" r="1.4"/></symbol>
+    <symbol id="i-hline" viewBox="0 0 24 24"><path d="M3 12h18"/><circle cx="8" cy="12" r="1.4"/><circle cx="16" cy="12" r="1.4"/></symbol>
+    <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5"/></symbol>
+    <symbol id="i-fib" viewBox="0 0 24 24"><path d="M3 5h18M3 9.7h18M3 14.4h18M3 19h18"/><path d="M6 3v18" opacity=".35"/></symbol>
+    <symbol id="i-measure" viewBox="0 0 24 24"><path d="M4 20L20 4M4 14v6h6M14 4h6v6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 6.2A10 10 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.4 3.8M6.4 6.7A17 17 0 0 0 2.5 12s3.5 6 9.5 6a9 9 0 0 0 3.3-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 4v16M4 8l4-4 4 4M16 20V4M12 16l4 4 4-4"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  </svg>
+
+  <div class="ambient" aria-hidden="true"></div>
+
+  <div class="app" id="app">
+    <header class="topbar glass" role="banner">
+      <button class="brand" id="brandBtn" aria-label="Tradeview home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><defs><linearGradient id="lgmark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3dfa4"/><stop offset=".55" stop-color="#d8b25a"/><stop offset="1" stop-color="#3f9d72"/></linearGradient></defs><rect x="1.5" y="1.5" width="45" height="45" rx="13" fill="rgba(255,255,255,.03)" stroke="rgba(216,178,90,.35)"/><path d="M10 33.5l8.5-10 6 5.5L38 14" fill="none" stroke="url(#lgmark)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="38" cy="14" r="2.6" fill="#f3dfa4"/></svg>
+        </span>
+        <span class="brand-copy"><span class="brand-name">Tradeview</span><span class="brand-sub">US equities &amp; ETFs</span></span>
+      </button>
+
+      <button class="search-trigger" id="searchTrigger" aria-label="Search symbols (Command K)">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <span class="st-symbol" id="topSymbol">AAPL</span>
+        <span class="st-name" id="topName">Apple Inc.</span>
+        <kbd>⌘K</kbd>
+      </button>
+
+      <div class="top-quote" id="topQuote" aria-live="polite">
+        <span class="tq-price" id="topPrice">—</span>
+        <span class="tq-change" id="topChange">—</span>
+      </div>
+
+      <div class="top-right">
+        <button class="icon-btn mobile-only" id="mobileWlBtn" aria-label="Open watchlist" title="Watchlist">
+          <svg class="ic"><use href="#i-star"/></svg>
+        </button>
+        <button class="status-pill" id="marketPill" title="Market clock">
+          <span class="status-dot" id="marketDot"></span>
+          <span id="marketLabel">Market</span>
+          <span class="status-time" id="marketTime"></span>
+        </button>
+        <button class="icon-btn" id="alertsBtn" aria-label="Price alerts" title="Price alerts">
+          <svg class="ic"><use href="#i-bell"/></svg>
+          <span class="badge-dot" id="alertBadge" hidden></span>
+        </button>
+        <button class="icon-btn" id="helpBtn" aria-label="Help and shortcuts" title="Help">
+          <svg class="ic"><use href="#i-help"/></svg>
+        </button>
+        <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings">
+          <svg class="ic"><use href="#i-settings"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <nav class="rail glass" id="rail" aria-label="Primary">
+        <button class="rail-btn is-active" data-page="chart" aria-label="Chart" title="Chart">
+          <svg class="ic"><use href="#i-chart"/></svg><span class="rail-label">Chart</span>
+        </button>
+        <button class="rail-btn" data-page="markets" aria-label="Markets" title="Markets">
+          <svg class="ic"><use href="#i-compass"/></svg><span class="rail-label">Markets</span>
+        </button>
+        <button class="rail-btn" data-page="screener" aria-label="Screener" title="Screener">
+          <svg class="ic"><use href="#i-filter"/></svg><span class="rail-label">Screener</span>
+        </button>
+        <button class="rail-btn" data-page="news" aria-label="News" title="News">
+          <svg class="ic"><use href="#i-news"/></svg><span class="rail-label">News</span>
+        </button>
+        <button class="rail-btn" data-page="alerts" aria-label="Alerts" title="Alerts">
+          <svg class="ic"><use href="#i-bell"/></svg><span class="rail-label">Alerts</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn" data-page="settings" aria-label="Settings" title="Settings">
+          <svg class="ic"><use href="#i-settings"/></svg><span class="rail-label">Settings</span>
+        </button>
+      </nav>
+
+      <aside class="sidebar glass" id="sidebar" aria-label="Watchlist">
+        <div class="side-head">
+          <div class="side-title">Watchlist <span class="count" id="wlCount">0</span></div>
+          <div class="side-actions">
+            <button class="icon-btn sm" id="wlAddBtn" aria-label="Add symbol" title="Add symbol">
+              <svg class="ic"><use href="#i-plus"/></svg>
+            </button>
+            <button class="icon-btn sm" id="wlMenuBtn" aria-label="Watchlist options" title="Watchlist options">
+              <svg class="ic"><use href="#i-more"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="wl-tabs" id="wlTabs" role="tablist"></div>
+        <div class="wl-list" id="wlList" role="list"></div>
+        <form class="wl-add" id="wlAddForm">
+          <input id="wlAddInput" type="text" placeholder="Add symbol…" autocomplete="off" spellcheck="false" aria-label="Add symbol to watchlist">
+          <button class="icon-btn sm" type="submit" aria-label="Add">
+            <svg class="ic"><use href="#i-plus"/></svg>
+          </button>
+        </form>
+        <div class="side-foot">
+          <span class="live-dot"></span>
+          <span id="sideDataNote">Free delayed data</span>
+        </div>
+      </aside>
+
+      <main class="main" id="main">
+        <section class="page page-chart is-active" id="page-chart" aria-label="Chart">
+          <div class="chart-head glass" id="chartHead"></div>
+          <div class="chart-toolbar" id="chartToolbar">
+            <div class="tf-group" id="tfGroup" role="group" aria-label="Timeframe"></div>
+            <div class="tool-sep"></div>
+            <button class="tool-btn" id="chartTypeBtn" title="Chart type">
+              <svg class="ic"><use href="#i-chart"/></svg><span id="chartTypeLabel">Candles</span>
+              <svg class="ic caret"><use href="#i-chevron-down"/></svg>
+            </button>
+            <button class="tool-btn" id="indicatorBtn" title="Indicators">
+              <svg class="ic"><use href="#i-activity"/></svg><span>Indicators</span>
+            </button>
+            <button class="tool-btn" id="compareBtn" title="Compare symbol">
+              <svg class="ic"><use href="#i-layers"/></svg><span>Compare</span>
+            </button>
+            <div class="spacer"></div>
+            <button class="chip-btn" id="adjustBtn" title="Adjust for splits and dividends">ADJ</button>
+            <button class="chip-btn" id="logBtn" title="Logarithmic price scale">LOG</button>
+            <button class="icon-btn sm" id="snapshotBtn" aria-label="Save chart image" title="Save image">
+              <svg class="ic"><use href="#i-camera"/></svg>
+            </button>
+            <button class="icon-btn sm" id="fullscreenBtn" aria-label="Fullscreen chart" title="Fullscreen">
+              <svg class="ic"><use href="#i-expand"/></svg>
+            </button>
+          </div>
+
+          <div class="chart-shell" id="chartShell">
+            <div class="chart-wrap" id="chartWrap">
+              <canvas id="chartCanvas" tabindex="0" aria-label="Price chart. Use arrow keys to pan, plus and minus to zoom."></canvas>
+              <div class="chart-legend" id="chartLegend"></div>
+              <div class="draw-rail glass" id="drawRail" aria-label="Drawing tools">
+                <button class="draw-btn is-active" data-tool="cursor" title="Cursor (V)">
+                  <svg class="ic"><use href="#i-cursor"/></svg>
+                </button>
+                <button class="draw-btn" data-tool="trend" title="Trend line (T)">
+                  <svg class="ic"><use href="#i-trend"/></svg>
+                </button>
+                <button class="draw-btn" data-tool="hline" title="Horizontal line (H)">
+                  <svg class="ic"><use href="#i-hline"/></svg>
+                </button>
+                <button class="draw-btn" data-tool="rect" title="Rectangle (R)">
+                  <svg class="ic"><use href="#i-rect"/></svg>
+                </button>
+                <button class="draw-btn" data-tool="fib" title="Fibonacci retracement (F)">
+                  <svg class="ic"><use href="#i-fib"/></svg>
+                </button>
+                <button class="draw-btn" data-tool="measure" title="Measure (M)">
+                  <svg class="ic"><use href="#i-measure"/></svg>
+                </button>
+                <div class="draw-sep"></div>
+                <button class="draw-btn" data-tool="erase" title="Delete drawings">
+                  <svg class="ic"><use href="#i-trash"/></svg>
+                </button>
+              </div>
+              <div class="chart-loader" id="chartLoader" hidden>
+                <span class="spinner"></span><span id="chartLoaderText">Loading chart…</span>
+              </div>
+              <div class="chart-empty" id="chartEmpty" hidden></div>
+              <div class="chart-error" id="chartError" hidden></div>
+            </div>
+            <div class="chart-status" id="chartStatus">
+              <span id="statusLeft">—</span>
+              <span class="status-right">
+                <span id="statusRight">Scroll to zoom · drag to pan</span>
+                <span class="kbd-hint">Shift + scroll · pan</span>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-markets" aria-label="Markets"></section>
+        <section class="page" id="page-screener" aria-label="Screener"></section>
+        <section class="page" id="page-news" aria-label="News"></section>
+        <section class="page" id="page-alerts" aria-label="Price alerts"></section>
+        <section class="page" id="page-settings" aria-label="Settings"></section>
+      </main>
+
+      <aside class="rightpanel glass" id="rightPanel" aria-label="Symbol details">
+        <div class="rp-tabs" id="rpTabs" role="tablist">
+          <button class="rp-tab is-active" data-rp="overview">Overview</button>
+          <button class="rp-tab" data-rp="news">News</button>
+          <button class="rp-tab" data-rp="financials">Financials</button>
+          <button class="rp-tab" data-rp="alerts">Alerts</button>
+          <button class="icon-btn sm rp-close" id="rpClose" aria-label="Close panel">
+            <svg class="ic"><use href="#i-x"/></svg>
+          </button>
+        </div>
+        <div class="rp-body" id="rpBody"></div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="backdrop" id="backdrop" hidden></div>
+
+  <div class="palette" id="palette" hidden role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="palette-panel glass">
+      <div class="palette-input-wrap">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <input id="paletteInput" type="text" placeholder="Search symbols or type a command…" autocomplete="off" spellcheck="false" aria-label="Search symbols or commands">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="palette-list" id="paletteList" role="listbox"></div>
+      <div class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span class="palette-source" id="paletteSource">Local universe + live search</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="popoverRoot"></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <div class="mobile-nav" id="mobileNav" aria-label="Primary mobile">
+    <button data-page="chart" class="is-active"><svg class="ic"><use href="#i-chart"/></svg><span>Chart</span></button>
+    <button data-page="markets"><svg class="ic"><use href="#i-compass"/></svg><span>Markets</span></button>
+    <button data-page="screener"><svg class="ic"><use href="#i-filter"/></svg><span>Screener</span></button>
+    <button data-page="news"><svg class="ic"><use href="#i-news"/></svg><span>News</span></button>
+    <button data-page="alerts"><svg class="ic"><use href="#i-bell"/></svg><span>Alerts</span></button>
+  </div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

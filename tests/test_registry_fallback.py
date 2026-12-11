@@ -35,15 +35,18 @@ def _candle(provider: str) -> Candle:
 class FlakyProvider(MarketDataProvider):
     enabled = True
 
-    def __init__(self, name: str, *, fail: bool = True):
+    def __init__(self, name: str, *, fail: bool = True, empty: bool = False):
         self.name = name
         self.fail = fail
+        self.empty = empty
         self.calls = 0
 
     async def get_candles(self, symbol, timeframe, start, end, options=None):
         self.calls += 1
         if self.fail:
             raise ProviderError(self.name, "upstream exploded")
+        if self.empty:
+            return []
         return [_candle(self.name)]
 
     async def get_quote(self, symbol):
@@ -84,7 +87,6 @@ async def test_breaker_opens_falls_back_and_recovers_after_half_open():
     assert primary.calls == 3
     assert registry.breakers["primary"].state is CircuitState.OPEN
 
-    # Open breaker is skipped: no further primary attempts, fallback still serves.
     candles = await registry.get_candles("AAPL", Timeframe.D1, START, END)
     assert candles[0].provider == "backup"
     assert primary.calls == 3
@@ -94,7 +96,6 @@ async def test_breaker_opens_falls_back_and_recovers_after_half_open():
     assert "upstream exploded" in health["primary"]["last_error"]
     assert health["backup"]["state"] == "closed"
 
-    # Cooldown elapses -> half-open, primary is healthy again -> recovers.
     primary.fail = False
     now[0] = 61.0
     assert registry.breakers["primary"].state is CircuitState.HALF_OPEN
@@ -144,4 +145,31 @@ async def test_disabled_provider_is_skipped_without_counting_failures():
     candles = await registry.get_candles("AAPL", Timeframe.D1, START, END)
     assert candles[0].provider == "backup"
     assert primary.calls == 0
+    assert registry.breakers["primary"].snapshot().consecutive_failures == 0
+
+
+async def test_require_bars_turns_an_empty_answer_into_a_failure():
+    """D1(b): empty with sessions open must count against the breaker and fall back."""
+    now = [0.0]
+    empty_primary = FlakyProvider("primary", fail=False, empty=True)
+    backup = FlakyProvider("backup", fail=False)
+    registry = _registry(empty_primary, backup, lambda: now[0])
+
+    candles = await registry.get_candles(
+        "AAPL", Timeframe.D1, START, END, require_bars=True
+    )
+    assert candles[0].provider == "backup", "fallback must serve the bars"
+    assert registry.breakers["primary"].snapshot().consecutive_failures == 1
+    assert "expected NYSE sessions" in (registry.breakers["primary"].last_error or "")
+
+
+async def test_require_bars_off_keeps_empty_as_success():
+    now = [0.0]
+    empty_primary = FlakyProvider("primary", fail=False, empty=True)
+    backup = FlakyProvider("backup", fail=False)
+    registry = _registry(empty_primary, backup, lambda: now[0])
+
+    candles = await registry.get_candles("AAPL", Timeframe.D1, START, END)
+    assert candles == []
+    assert empty_primary.calls == 1
     assert registry.breakers["primary"].snapshot().consecutive_failures == 0

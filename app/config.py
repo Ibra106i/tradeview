@@ -46,6 +46,10 @@ class Settings(BaseSettings):
 
     http_timeout_seconds: float = 20.0
 
+    # Quote cache: short enough to feel live, long enough not to hammer Yahoo.
+    quote_cache_seconds: float = 10.0
+    quote_stale_seconds: float = 900.0
+
     @field_validator("data_dir")
     @classmethod
     def _resolve_data_dir(cls, value: Path) -> Path:

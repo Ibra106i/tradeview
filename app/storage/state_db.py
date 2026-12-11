@@ -119,13 +119,24 @@ class StateDB:
             raise DuplicateWatchlist(f"watchlist {clean!r} already exists") from exc
         return {"id": watchlist_id, "name": clean, "items": []}
 
+    def rename_watchlist(self, watchlist_id: int, name: str) -> dict[str, Any]:
+        clean = (name or "").strip()
+        if not clean:
+            raise ValueError("watchlist name must not be empty")
+        self.get_watchlist(watchlist_id)
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    "UPDATE watchlists SET name = ? WHERE id = ?", (clean, watchlist_id)
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateWatchlist(f"watchlist {clean!r} already exists") from exc
+        return self.get_watchlist(watchlist_id)
+
     def delete_watchlist(self, watchlist_id: int) -> None:
+        self.get_watchlist(watchlist_id)
         with self._connect() as connection:
-            cursor = connection.execute(
-                "DELETE FROM watchlists WHERE id = ?", (watchlist_id,)
-            )
-            if cursor.rowcount == 0:
-                raise WatchlistNotFound(f"watchlist {watchlist_id} not found")
+            connection.execute("DELETE FROM watchlists WHERE id = ?", (watchlist_id,))
 
     # ------------------------------------------------------------------- items
     def add_item(self, watchlist_id: int, symbol: str) -> dict[str, Any]:
