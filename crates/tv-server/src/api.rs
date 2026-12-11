@@ -63,6 +63,17 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/watchlists/{id}/items", post(add_item))
         .route("/watchlists/{id}/items/{symbol}", delete(remove_item))
+        .route("/paper/account", get(paper_not_ported))
+        .route("/paper/account/reset", post(paper_not_ported))
+        .route("/paper/orders", get(paper_not_ported).post(paper_not_ported))
+        .route(
+            "/paper/orders/{id}",
+            get(paper_not_ported).delete(paper_not_ported),
+        )
+        .route("/paper/positions", get(paper_not_ported))
+        .route("/paper/fills", get(paper_not_ported))
+        .route("/paper/performance", get(paper_not_ported))
+        .route("/paper/mark", post(paper_not_ported))
         .route("/", get(index))
         .route("/favicon.svg", get(favicon))
         .nest_service("/static", ServeDir::new(web_dir))
@@ -487,6 +498,19 @@ async fn favicon(State(state): State<AppState>) -> Response {
 
 async fn not_found() -> ApiError {
     ApiError::not_found("not_found", "Not Found")
+}
+
+/// Paper trading exists only in the Python server for now (phase 1 of
+/// `docs/paper-trading-plan.md`). Answering explicitly beats a bare 404, which
+/// the dashboard would misread as "no account yet".
+async fn paper_not_ported() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        Envelope::Detail,
+        "paper_not_ported",
+        "Paper trading is implemented on the Python server; the Rust port is \
+         phase 4 of docs/paper-trading-plan.md",
+    )
 }
 
 fn parse_symbol(params: &HashMap<String, String>) -> Result<Symbol, ApiError> {

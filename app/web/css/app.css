@@ -1655,3 +1655,105 @@ select.field option { background: #0c130e; color: var(--white); }
   height: 100vh;
 }
 .chart-shell:fullscreen .chart-wrap { height: 100%; }
+
+/* ---------------------------------------------------------------------------
+   Paper trading — simulated account, positions and equity curve
+   --------------------------------------------------------------------------- */
+.paper-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.stat-card {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  padding: 12px 14px;
+  min-width: 0;
+}
+.stat-label {
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.stat-value {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--white);
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stat-sub { font-size: 10.5px; margin-top: 3px; }
+
+.paper-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.paper-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.paper-curve { width: 100%; height: 190px; display: block; }
+
+.paper-ticket { display: flex; flex-direction: column; gap: 10px; }
+.paper-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.paper-label {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+  margin-bottom: 5px;
+}
+.seg-full { display: flex; width: 100%; }
+.seg-full button { flex: 1; justify-content: center; }
+
+.paper-estimate {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px dashed var(--line-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  line-height: 1.45;
+}
+.paper-foot { font-size: 10px; color: var(--muted-2); line-height: 1.55; }
+
+.badge-sim {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(216, 178, 90, 0.35);
+  background: rgba(216, 178, 90, 0.1);
+  color: var(--gold-bright);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  vertical-align: 1px;
+}
+
+.paper-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 16px; }
+.paper-kv > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.paper-kv span { color: var(--muted); }
+.paper-kv b { font-family: var(--mono); font-weight: 500; color: var(--white); }
+.gold { color: var(--gold-bright); }
+
+@media (max-width: 1180px) {
+  .paper-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .paper-row2 { grid-template-columns: 1fr; }
+  .paper-kv { grid-template-columns: 1fr; }
+  .stat-value { font-size: 15px; }
+}

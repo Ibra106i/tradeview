@@ -58,6 +58,10 @@ Method and the remaining eight risks: [`docs/rust-rewrite-review.md`](docs/rust-
   CSV export; on-demand quotes.
 - **News & alerts** — per-symbol and market headlines, plus local price alerts
   evaluated while the tab is open.
+- **Paper trading** — your own simulated account in local SQLite: market, limit,
+  stop and stop-limit orders, cash and position checks, average-cost P&L, a daily
+  equity curve and honest stats. Fills are the delayed quote plus modelled
+  slippage, gated by the venue session, and the UI says `simulated` everywhere.
 - **UI** — gold / black / forest-green / white liquid-glass design, responsive
   from phone to widescreen, keyboard and screen-reader friendly.
 
@@ -174,6 +178,13 @@ docs/                rewrite review, plan, screenshot
 | GET | `/profile/{symbol}` | company/ETF profile and fundamentals |
 | GET | `/news?symbol=AAPL` | headlines (market-wide without symbol) |
 | GET/POST/PATCH/DELETE | `/watchlists…` | lists and items, SQLite-backed |
+| GET | `/paper/account` | cash, equity, day P&L, positions (simulated) |
+| POST | `/paper/account` | create the account, `{"starting_cash": 100000}` |
+| POST | `/paper/account/reset` | `{"confirm": true}`, keeps watchlists |
+| POST | `/paper/orders` | market/limit/stop/stop_limit, qty or notional |
+| GET/DELETE | `/paper/orders[/{id}]` | list, inspect or cancel working orders |
+| GET | `/paper/positions` · `/paper/fills` | ledger views |
+| GET | `/paper/performance?window=1m` | equity curve, win rate, drawdown |
 
 Timeframes: `1m`, `5m`, `15m`, `30m`, `1h`, `1d`, `1w`, `1M`. Symbols must match
 `^[A-Z0-9.\-^]{1,12}$` (lowercase is uppercased). All timestamps are UTC ISO-8601.
@@ -188,7 +199,7 @@ data/
   candles/{SYMBOL}/{timeframe}.parquet          # ts, open, high, low, close, volume, provider
   candles/{SYMBOL}/{timeframe}.coverage.json    # ranges already requested upstream
   corporate_actions.parquet                     # symbol, ts, action_type, ratio, cash_amount, provider
-  state.db                                      # watchlists, watchlist_items, provider_health
+  state.db                                      # watchlists, provider_health, paper_* ledger
 app/data/universe.json                          # curated US stocks + ETFs
 app/data/directory/{us,de,l}.json               # full exchange listings (script-built)
 ```
@@ -200,7 +211,7 @@ atomic (temp file + `os.replace`).
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest        # Python: 97 passed, 1 skipped
+.venv/bin/python -m pytest        # Python: 137 passed, 1 skipped
 cargo test                        # Rust: 23 passed
 cargo clippy -- -D warnings
 ```
@@ -223,8 +234,10 @@ routes, calendars and the breaker lifecycle (open → fallback → half-open →
 - [x] Python data spine, cache-first history, provider fallback
 - [x] Multi-exchange directory + screener
 - [x] Rust backend at full API parity
-- [ ] **Paper trading** — account, orders, positions, P&L, and a personal
-      dashboard ([plan](docs/paper-trading-plan.md))
+- [x] **Paper trading** — account, orders, positions, P&L and a personal
+      dashboard ([plan and limits](docs/paper-trading-plan.md))
+- [ ] Rust port of the paper engine with parity fixtures
+- [ ] Multi-currency paper accounting (Xetra/LSE positions)
 - [ ] Leptos/Wasm UI (deferred: the browser was never the bottleneck)
 
 ## Notes & limits
@@ -234,9 +247,10 @@ routes, calendars and the breaker lifecycle (open → fallback → half-open →
   is not fully cached.
 - Alerts and drawings live in the browser (localStorage); alerts only run while a
   Tradeview tab is open.
-- Tradeview is an information terminal today. It does **not** place orders and
-  nothing in it is investment advice. Paper trading, when it lands, will simulate
-  fills locally and never touch a real brokerage.
+- Paper trading is a **simulation over delayed quotes**. It never contacts a
+  broker, needs no keys, and its fills are the last delayed price plus 5 bps of
+  modelled slippage — not real executions. Nothing in Tradeview is investment
+  advice. It does not place real orders.
 
 See [`NOTES.md`](NOTES.md) for Alpaca research, design rationale and assumptions.
 

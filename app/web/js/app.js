@@ -17,6 +17,7 @@ import {
   toast, openModal, confirmDialog, promptDialog, openPopover, closePopover, menuHTML,
 } from './ui.js';
 import { renderMarkets, prefetchMarkets, renderScreener, renderNews, renderAlerts, renderSettings } from './pages.js';
+import { renderPaper } from './paper.js';
 
 /* ------------------------------------------------------------------ constants */
 const CHART_TYPES = [
@@ -1242,6 +1243,7 @@ const COMMANDS = [
   { id: 'go-chart', label: 'Go to chart', icon: 'chart', hint: 'G C' },
   { id: 'go-markets', label: 'Go to markets', icon: 'compass', hint: 'G M' },
   { id: 'go-screener', label: 'Go to screener', icon: 'filter' },
+  { id: 'go-paper', label: 'Go to paper trading', icon: 'wallet' },
   { id: 'go-news', label: 'Go to news', icon: 'news' },
   { id: 'go-alerts', label: 'Go to price alerts', icon: 'bell' },
   { id: 'go-settings', label: 'Go to settings', icon: 'settings' },
@@ -1396,6 +1398,7 @@ function runCommand(id) {
     case 'go-chart': goto('chart'); break;
     case 'go-markets': goto('markets'); break;
     case 'go-screener': goto('screener'); break;
+    case 'go-paper': goto('paper'); break;
     case 'go-news': goto('news'); break;
     case 'go-alerts': goto('alerts'); break;
     case 'go-settings': goto('settings'); break;
@@ -1420,6 +1423,7 @@ function goto(view, { silent = false } = {}) {
   if (silent) return;
   if (view === 'markets') renderMarkets($('#page-markets'), pageContext());
   if (view === 'screener') renderScreener($('#page-screener'), pageContext());
+  if (view === 'paper') renderPaper($('#page-paper'), pageContext());
   if (view === 'news') renderNews($('#page-news'), pageContext());
   if (view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
   if (view === 'settings') renderSettings($('#page-settings'), pageContext());

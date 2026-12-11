@@ -104,6 +104,35 @@ export const api = {
   removeItem(id, symbol) {
     return request(`/watchlists/${id}/items/${encodeURIComponent(symbol)}`, { method: 'DELETE' });
   },
+
+  // paper trading (simulation over delayed quotes; no real orders)
+  paperAccount() {
+    return request('/paper/account');
+  },
+  createPaperAccount(startingCash) {
+    return request('/paper/account', { method: 'POST', body: { starting_cash: startingCash } });
+  },
+  resetPaperAccount(startingCash) {
+    return request('/paper/account/reset', {
+      method: 'POST',
+      body: { confirm: true, starting_cash: startingCash },
+    });
+  },
+  paperOrders(status) {
+    return request('/paper/orders', { params: status ? { status } : undefined });
+  },
+  paperOrder(id) {
+    return request(`/paper/orders/${id}`);
+  },
+  submitPaperOrder(order) {
+    return request('/paper/orders', { method: 'POST', body: order });
+  },
+  cancelPaperOrder(id) {
+    return request(`/paper/orders/${id}`, { method: 'DELETE' });
+  },
+  paperPerformance(window = 'all') {
+    return request('/paper/performance', { params: { window } });
+  },
 };
 
 export default api;

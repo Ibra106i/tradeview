@@ -1,8 +1,8 @@
 # Paper trading + personal dashboard
 
-Status: **plan only — nothing in this document is implemented yet.**
-Goal: an account you own inside Tradeview, with a dashboard that answers "how am
-I actually doing?" without a broker, a paid API, or a third-party UI.
+Status: **phases 1–2 shipped in the Python server; the Rust port is phase 4.**
+An account you own inside Tradeview, with a dashboard that answers "how am I
+actually doing?" without a broker, a paid API, or a third-party UI.
 
 ## 1. Decisions
 
@@ -28,8 +28,8 @@ CREATE TABLE paper_accounts (
     id            INTEGER PRIMARY KEY CHECK (id = 1),  -- single personal account
     base_currency TEXT NOT NULL DEFAULT 'USD',
     starting_cash REAL NOT NULL,
-    cash          REAL NOT NULL,        -- denormalized for fast reads, rebuilt from ledger
     created_at    TEXT NOT NULL,
+    -- cash is never stored: it is replayed from paper_fills on every read
     reset_at      TEXT
 );
 
@@ -73,7 +73,8 @@ CREATE TABLE paper_snapshots (
     positions_value REAL NOT NULL,
     equity        REAL NOT NULL,
     realized_pnl  REAL NOT NULL,
-    unrealized_pnl REAL NOT NULL
+    unrealized_pnl REAL NOT NULL,
+    updated_at    TEXT NOT NULL               -- throttles rewrites of today's row
 );
 
 CREATE TABLE paper_events (                     -- audit trail, useful for debugging fills
@@ -130,6 +131,8 @@ for order in working_orders():
 ## 4. API
 
 All under `/paper`, same JSON error envelope as the rest of the app.
+Implemented in `app/api/routes_paper.py`, `app/services/paper.py` and
+`app/storage/paper.py`; the dashboard is `app/web/js/paper.js`.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -191,10 +194,10 @@ the Python implementation stays the reference the Rust code is checked against.
 
 | Phase | Scope | Deliverable |
 | --- | --- | --- |
-| 1 | Schema, ledger, market/limit/stop fills, cash checks, `/paper/account`, `/paper/orders`, `/paper/positions` | `curl` a buy, see the position |
-| 2 | Dashboard page: header, ticket, positions, orders, equity curve | usable personal dashboard |
+| 1 ✅ | Schema, ledger, market/limit/stop fills, cash checks, `/paper/account`, `/paper/orders`, `/paper/positions` | `curl` a buy, see the position |
+| 2 ✅ | Dashboard page: header, ticket, positions, orders, equity curve | usable personal dashboard |
 | 3 | Performance stats, snapshots, reset, plain-language reject reasons | "how am I doing?" answer |
-| 4 | Rust port + parity fixtures | both servers agree |
+| 4 | Rust port + parity fixtures (Rust answers `/paper/*` with 501 until then) | both servers agree |
 | 5 | Multi-currency (native + FX at fill), dividends credited from `corporate_actions.parquet` | non-US venues tradable |
 | 6 | Shorting, partial fills, optional Alpaca paper backend | completeness, only if wanted |
 

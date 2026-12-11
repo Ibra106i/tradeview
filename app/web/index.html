@@ -17,6 +17,7 @@
     <symbol id="i-news" viewBox="0 0 24 24"><path d="M5 5h11a2 2 0 0 1 2 2v12H7a2 2 0 0 1-2-2z"/><path d="M18 9h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1M8 9h6M8 12h6M8 15h4"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></symbol>
+    <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M4 8h14M16.5 13h1.5"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
@@ -116,6 +117,9 @@
         </button>
         <button class="rail-btn" data-page="alerts" aria-label="Alerts" title="Alerts">
           <svg class="ic"><use href="#i-bell"/></svg><span class="rail-label">Alerts</span>
+        </button>
+        <button class="rail-btn" data-page="paper" aria-label="Paper trading" title="Paper trading">
+          <svg class="ic"><use href="#i-wallet"/></svg><span class="rail-label">Paper</span>
         </button>
         <div class="rail-spacer"></div>
         <button class="rail-btn" data-page="settings" aria-label="Settings" title="Settings">
@@ -223,6 +227,7 @@
         <section class="page" id="page-markets" aria-label="Markets"></section>
         <section class="page" id="page-screener" aria-label="Screener"></section>
         <section class="page" id="page-news" aria-label="News"></section>
+        <section class="page" id="page-paper" aria-label="Paper trading"></section>
         <section class="page" id="page-alerts" aria-label="Price alerts"></section>
         <section class="page" id="page-settings" aria-label="Settings"></section>
       </main>
@@ -270,6 +275,7 @@
     <button data-page="screener"><svg class="ic"><use href="#i-filter"/></svg><span>Screener</span></button>
     <button data-page="news"><svg class="ic"><use href="#i-news"/></svg><span>News</span></button>
     <button data-page="alerts"><svg class="ic"><use href="#i-bell"/></svg><span>Alerts</span></button>
+    <button data-page="paper"><svg class="ic"><use href="#i-wallet"/></svg><span>Paper</span></button>
   </div>
 
   <script type="module" src="/static/js/app.js"></script>

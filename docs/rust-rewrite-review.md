@@ -242,6 +242,10 @@ faster than the Python boot.
    Coverage is Yahoo's `quoteType=EQUITY` per exchange, so ETFs on Xetra/LSE,
    preferreds and non-Yahoo listings are absent. US excludes OTC/PNK; Germany is
    Xetra only (no `.F` floor duplicates); London is LSE only (no Cboe UK `.XC`).
+9. **Paper trading is Python-only.** The Rust server answers `/paper/*` with
+   `501 paper_not_ported` instead of failing as a bare 404, so the dashboard can
+   explain itself. Porting it is phase 4 of `docs/paper-trading-plan.md`, with a
+   seeded fixture DB for parity runs.
 
 ---
 

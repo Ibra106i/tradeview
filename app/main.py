@@ -21,6 +21,7 @@ from app.api import (
     routes_history,
     routes_market,
     routes_news,
+    routes_paper,
     routes_quote,
     routes_symbols,
     routes_watchlist,
@@ -33,9 +34,11 @@ from app.providers.yfinance_provider import YFinanceProvider
 from app.services.directory import Directory
 from app.services.history import HistoryService
 from app.services.market_meta import MarketMetaService
+from app.services.paper import PaperService
 from app.services.quotes import QuoteService
 from app.services.universe import Universe
 from app.storage.candles import CandleStore, CorporateActionStore
+from app.storage.paper import PaperStore
 from app.storage.state_db import StateDB
 
 log = logging.getLogger(__name__)
@@ -65,6 +68,7 @@ class Runtime:
     registry: ProviderRegistry
     history: HistoryService
     quotes: QuoteService
+    paper: PaperService
     meta: MarketMetaService
     universe: Universe
     directory: Directory
@@ -78,6 +82,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
     store = CandleStore(settings.data_dir)
     action_store = CorporateActionStore(settings.data_dir)
     db = StateDB(settings.data_dir / "state.db")
+    paper_store = PaperStore(settings.data_dir / "state.db")
 
     providers = {
         "yfinance": YFinanceProvider(),
@@ -106,6 +111,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         ttl_seconds=settings.quote_cache_seconds,
         stale_seconds=settings.quote_stale_seconds,
     )
+    paper = PaperService(paper_store, quotes)
     meta = MarketMetaService(universe, directory=directory)
 
     for name, provider in providers.items():
@@ -120,6 +126,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         registry=registry,
         history=history,
         quotes=quotes,
+        paper=paper,
         meta=meta,
         universe=universe,
         directory=directory,
@@ -144,8 +151,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Tradeview",
-        version="0.2.0",
-        description="Free-data US stock and ETF terminal: charts, quotes, watchlists, news.",
+        version="0.3.0",
+        description=(
+            "Personal trading terminal: charts across US, Xetra and LSE, a "
+            "multi-exchange screener, watchlists, news, alerts and simulated "
+            "paper trading. Free delayed data."
+        ),
         lifespan=lifespan,
     )
 
@@ -157,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.registry = runtime.registry
     app.state.history_service = runtime.history
     app.state.quote_service = runtime.quotes
+    app.state.paper_service = runtime.paper
     app.state.market_meta = runtime.meta
     app.state.universe = runtime.universe
     app.state.directory = runtime.directory
@@ -168,6 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_symbols.router)
     app.include_router(routes_news.router)
     app.include_router(routes_watchlist.router)
+    app.include_router(routes_paper.router)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
