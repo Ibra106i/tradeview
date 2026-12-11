@@ -67,6 +67,9 @@ function init() {
   loadUniverse();
   loadWatchlists().then(() => {
     openSymbol(state.symbol, { initial: true });
+    // Deep links: #paper, #screener, ... survive a reload or a shared URL.
+    const deep = location.hash.replace('#', '').toLowerCase();
+    if (['markets', 'screener', 'news', 'alerts', 'settings', 'paper'].includes(deep)) goto(deep);
     startPolling();
     refreshStatus();
     loadCompareData();
@@ -1415,6 +1418,10 @@ function runCommand(id) {
 /* ------------------------------------------------------------------------ pages */
 function goto(view, { silent = false } = {}) {
   state.view = view;
+  const wanted = view === 'chart' ? '' : `#${view}`;
+  if (location.hash !== wanted) {
+    history.replaceState(null, '', wanted || `${location.pathname}${location.search}`);
+  }
   $$('.page').forEach((page) => page.classList.toggle('is-active', page.id === `page-${view}`));
   $$('.rail-btn').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.page === view));
   $$('.mobile-nav button').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.page === view));
