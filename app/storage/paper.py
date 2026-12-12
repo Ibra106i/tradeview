@@ -14,6 +14,7 @@ Design rules that keep the numbers honest:
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -53,7 +54,11 @@ CREATE TABLE IF NOT EXISTS paper_orders (
     updated_at       TEXT NOT NULL,
     session_date     TEXT,
     expires_at       TEXT,
-    reserved_cash    REAL NOT NULL DEFAULT 0
+    reserved_cash    REAL NOT NULL DEFAULT 0,
+    take_profit      REAL,
+    stop_loss        REAL,
+    oco_group        TEXT,
+    parent_id        INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS paper_fills (
@@ -79,6 +84,13 @@ CREATE TABLE IF NOT EXISTS paper_snapshots (
     updated_at      TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS paper_cash_flows (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at     TEXT NOT NULL,
+    amount REAL NOT NULL,          -- positive deposit, negative withdrawal
+    note   TEXT
+);
+
 CREATE TABLE IF NOT EXISTS paper_events (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     at       TEXT NOT NULL,
@@ -91,6 +103,17 @@ CREATE INDEX IF NOT EXISTS paper_orders_status ON paper_orders(status);
 CREATE INDEX IF NOT EXISTS paper_orders_symbol ON paper_orders(symbol, created_at);
 CREATE INDEX IF NOT EXISTS paper_fills_symbol ON paper_fills(symbol, filled_at);
 """
+
+# Columns added after the first release. ``CREATE TABLE IF NOT EXISTS`` cannot
+# alter an existing table, and this file ships in a repo people clone over their
+# own data/ directory, so the migration is explicit and idempotent.
+_ADDED_COLUMNS = (
+    ("reserved_cash", "REAL NOT NULL DEFAULT 0"),
+    ("take_profit", "REAL"),
+    ("stop_loss", "REAL"),
+    ("oco_group", "TEXT"),
+    ("parent_id", "INTEGER"),
+)
 
 
 class PaperNotFound(LookupError):
@@ -126,6 +149,20 @@ class PaperStore:
     def init_schema(self) -> None:
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            existing = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(paper_orders)")
+            }
+            for name, ddl in _ADDED_COLUMNS:
+                if name not in existing:
+                    connection.execute(f"ALTER TABLE paper_orders ADD COLUMN {name} {ddl}")
+            # Indexes on migrated columns must come after the ALTER statements.
+            connection.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS paper_orders_oco ON paper_orders(oco_group);
+                CREATE INDEX IF NOT EXISTS paper_orders_parent ON paper_orders(parent_id);
+                """
+            )
 
     # ----------------------------------------------------------------- account
     def get_account(self) -> dict[str, Any] | None:
@@ -188,6 +225,50 @@ class PaperStore:
         assert result is not None
         return result
 
+    def add_cash_flow(
+        self, amount: float, *, note: str | None = None, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Deposit (positive) or withdraw (negative) virtual cash.
+
+        ``starting_cash`` is treated as **total contributed capital**, so equity
+        minus it stays the true profit after a deposit. Returns are then simple
+        return on contributions, documented as such in the UI.
+        """
+        if not math.isfinite(amount) or amount == 0:
+            raise ValueError("amount must be a non-zero number")
+        stamp = (now or utc_now()).isoformat()
+        with self._connect() as connection:
+            account = connection.execute(
+                "SELECT starting_cash FROM paper_accounts WHERE id = 1"
+            ).fetchone()
+            if account is None:
+                raise PaperNotFound("no paper account")
+            total = float(account["starting_cash"]) + amount
+            if total <= 0:
+                raise ValueError("withdrawal exceeds contributed capital")
+            connection.execute(
+                "UPDATE paper_accounts SET starting_cash = ? WHERE id = 1", (total,)
+            )
+            connection.execute(
+                "INSERT INTO paper_cash_flows (at, amount, note) VALUES (?, ?, ?)",
+                (stamp, float(amount), note),
+            )
+            connection.execute(
+                "INSERT INTO paper_events (at, kind, detail) VALUES (?, ?, ?)",
+                (stamp, "deposit" if amount > 0 else "withdraw", f"{amount:.2f}"),
+            )
+        result = self.get_account()
+        assert result is not None
+        return result
+
+    def list_cash_flows(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM paper_cash_flows ORDER BY id DESC LIMIT ?",
+                (max(1, min(int(limit), 500)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     # ------------------------------------------------------------------ orders
     def insert_order(self, order: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
         stamp = (now or utc_now()).isoformat()
@@ -206,6 +287,10 @@ class PaperStore:
             "session_date": order.get("session_date"),
             "expires_at": order.get("expires_at"),
             "reserved_cash": order.get("reserved_cash") or 0.0,
+            "take_profit": order.get("take_profit"),
+            "stop_loss": order.get("stop_loss"),
+            "oco_group": order.get("oco_group"),
+            "parent_id": order.get("parent_id"),
         }
         try:
             with self._connect() as connection:
@@ -214,8 +299,9 @@ class PaperStore:
                     INSERT INTO paper_orders
                         (client_order_id, symbol, side, order_type, qty, notional,
                          limit_price, stop_price, tif, status, reject_reason,
-                         created_at, updated_at, session_date, expires_at, reserved_cash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         created_at, updated_at, session_date, expires_at,
+                         reserved_cash, take_profit, stop_loss, oco_group, parent_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         values["client_order_id"], values["symbol"], values["side"],
@@ -223,7 +309,8 @@ class PaperStore:
                         values["limit_price"], values["stop_price"], values["tif"],
                         values["status"], values["reject_reason"], stamp, stamp,
                         values["session_date"], values["expires_at"],
-                        values["reserved_cash"],
+                        values["reserved_cash"], values["take_profit"],
+                        values["stop_loss"], values["oco_group"], values["parent_id"],
                     ),
                 )
                 order_id = int(cursor.lastrowid or 0)
@@ -258,10 +345,17 @@ class PaperStore:
         return self.get_order(int(row["id"])) if row else None
 
     def list_orders(
-        self, *, status: str | None = None, symbol: str | None = None, limit: int = 200
+        self,
+        *,
+        status: str | None = None,
+        symbol: str | None = None,
+        limit: int = 200,
+        top_level_only: bool = False,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        if top_level_only:
+            clauses.append("parent_id IS NULL")
         if status == "working":
             clauses.append(f"status IN ({','.join('?' * len(WORKING_STATUSES))})")
             params.extend(WORKING_STATUSES)
@@ -281,6 +375,13 @@ class PaperStore:
 
     def working_orders(self) -> list[dict[str, Any]]:
         return self.list_orders(status="working", limit=1000)
+
+    def bracket_children(self, parent_id: int) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM paper_orders WHERE parent_id = ? ORDER BY id", (parent_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def fill_order(
         self,
@@ -321,6 +422,16 @@ class PaperStore:
                 """,
                 (order_id, symbol, side, qty, price, fees, stamp, quote_source, slippage_bps),
             )
+            oco = connection.execute(
+                "SELECT oco_group FROM paper_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if oco and oco["oco_group"]:
+                # OCO: the other leg of a bracket is dead the moment one fills.
+                connection.execute(
+                    "UPDATE paper_orders SET status = 'canceled', updated_at = ? "
+                    "WHERE oco_group = ? AND id != ? AND status IN ('new','accepted')",
+                    (stamp, oco["oco_group"], order_id),
+                )
             connection.execute(
                 "INSERT INTO paper_events (at, kind, order_id, detail) "
                 "VALUES (?, 'fill', ?, ?)",

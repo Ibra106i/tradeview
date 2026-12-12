@@ -433,3 +433,137 @@ def test_snapshot_is_written_once_per_poll(account):
     assert len(rows) == 1
     asyncio.run(service.overview())
     assert len(store.list_snapshots()) == 1
+
+
+# --------------------------------------------------------------- brackets (TP/SL)
+async def test_bracket_creates_take_profit_and_stop_loss(account):
+    service, store = account
+    order = await buy(service, qty=10, take_profit=110, stop_loss=95)
+    assert order["status"] == "filled"
+    children = store.bracket_children(order["id"])
+    assert len(children) == 2
+    types = {child["order_type"] for child in children}
+    assert types == {"limit", "stop"}
+    assert all(child["side"] == "sell" and child["qty"] == 10 for child in children)
+    assert len({child["oco_group"] for child in children}) == 1
+
+
+async def test_bracket_prices_appear_on_the_position(account):
+    service, _ = account
+    await buy(service, qty=10, take_profit=110, stop_loss=95)
+    overview = await service.overview()
+    position = overview["positions"][0]
+    assert position["take_profit"] == pytest.approx(110)
+    assert position["stop_loss"] == pytest.approx(95)
+
+
+async def test_take_profit_fill_cancels_the_stop(tmp_path):
+    service, store = make_service(tmp_path, {"AAPL": 100.0})
+    service.create_account(10_000)
+    order = await buy(service, qty=10, take_profit=110, stop_loss=95)
+
+    higher = PaperService(store, FakeQuotes({"AAPL": 111.0}), clock=lambda: OPEN_NOW)
+    await higher.reconcile()
+
+    children = store.bracket_children(order["id"])
+    statuses = {child["order_type"]: child["status"] for child in children}
+    assert statuses["limit"] == "filled"
+    assert statuses["stop"] == "canceled"
+    assert higher.store.ledger()["positions"] == {}
+
+
+async def test_stop_loss_fill_cancels_the_take_profit(tmp_path):
+    service, store = make_service(tmp_path, {"AAPL": 100.0})
+    service.create_account(10_000)
+    order = await buy(service, qty=10, take_profit=110, stop_loss=95)
+
+    lower = PaperService(store, FakeQuotes({"AAPL": 94.0}), clock=lambda: OPEN_NOW)
+    await lower.reconcile()
+
+    statuses = {child["order_type"]: child["status"] for child in store.bracket_children(order["id"])}
+    assert statuses["stop"] == "filled"
+    assert statuses["limit"] == "canceled"
+
+
+async def test_bracket_legs_do_not_double_reserve_position(account):
+    service, _ = account
+    await buy(service, qty=10, take_profit=110, stop_loss=95)
+    # Both exits hold the same 10 shares; a further sell must still be blocked,
+    # but by the position size, not by counting 20 reserved shares.
+    order = await service.submit(
+        {"symbol": "AAPL", "side": "sell", "order_type": "market", "qty": 10}
+    )
+    assert order["status"] == "rejected"
+    assert "insufficient_position" in order["reject_reason"]
+
+
+async def test_take_profit_must_be_above_entry(account):
+    service, _ = account
+    with pytest.raises(PaperError):
+        await buy(service, qty=1, take_profit=90)
+
+
+async def test_stop_loss_must_be_below_entry(account):
+    service, _ = account
+    with pytest.raises(PaperError):
+        await buy(service, qty=1, stop_loss=110)
+
+
+async def test_bracket_not_created_until_the_entry_fills(tmp_path):
+    service, store = make_service(tmp_path, {"AAPL": 100.0}, now=NEXT_DAY)
+    service.create_account(10_000)
+    order = await service.submit(
+        {
+            "symbol": "AAPL", "side": "buy", "order_type": "limit", "qty": 5,
+            "limit_price": 90, "take_profit": 110, "stop_loss": 80,
+        }
+    )
+    assert order["status"] == "accepted"
+    assert store.bracket_children(order["id"]) == []
+
+
+# ------------------------------------------------------------------- funds
+def test_deposit_increases_equity_and_cash(account):
+    service, _ = account
+    service.deposit(5_000)
+    import asyncio
+
+    overview = asyncio.run(service.overview())
+    assert overview["cash"] == 15_000
+    assert overview["equity"] == 15_000
+    assert overview["total_pnl"] == 0
+    assert service.cash_flows()[0]["amount"] == 5_000
+
+
+async def test_withdrawal_is_capped_at_cash(account):
+    service, _ = account
+    service.deposit(-4_000)
+    overview = await service.overview()
+    assert overview["cash"] == 6_000
+    with pytest.raises(PaperError):
+        service.deposit(-10_000)
+
+
+# ------------------------------------------------------------- close position
+async def test_close_position_sells_everything(account):
+    service, store = account
+    await buy(service, qty=10)
+    order = await service.close_position("AAPL")
+    assert order["side"] == "sell"
+    assert order["qty"] == 10
+    assert order["status"] == "filled"
+    assert store.ledger()["positions"] == {}
+
+
+async def test_close_position_cancels_brackets_first(account):
+    service, store = account
+    entry = await buy(service, qty=10, take_profit=400, stop_loss=50)
+    await service.close_position("AAPL")
+    children = store.bracket_children(entry["id"])
+    assert all(child["status"] == "canceled" for child in children)
+
+
+async def test_close_position_without_position_raises(account):
+    service, _ = account
+    with pytest.raises(PaperError):
+        await service.close_position("AAPL")

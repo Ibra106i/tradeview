@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from app.models import Quote, validate_symbol
 from app.services.markets import MarketInfo, market_for_symbol, market_status_for, venue_for_symbol
 from app.services.quotes import QuoteService
-from app.storage.paper import PaperStore
+from app.storage.paper import PaperStore, new_client_id
 
 log = logging.getLogger(__name__)
 
@@ -179,14 +179,34 @@ class PaperService:
         return info
 
     def _working_reservations(self) -> tuple[float, dict[str, float]]:
+        """Cash and shares held by working orders.
+
+        Bracket exits (take-profit and stop-loss on one position) are OCO: both
+        legs reserve the same shares, so a group counts once at its largest leg
+        instead of twice. Counting both would reject every bracket as
+        "insufficient position".
+        """
         reserved_cash = 0.0
-        reserved_qty: dict[str, float] = {}
+        per_symbol: dict[str, list[tuple[str | None, float]]] = {}
         for order in self.store.working_orders():
             if order["side"] == "buy":
                 reserved_cash += float(order.get("reserved_cash") or 0.0)
-            else:
-                remaining = float(order["qty"] or 0.0) - float(order["filled_qty"] or 0.0)
-                reserved_qty[order["symbol"]] = reserved_qty.get(order["symbol"], 0.0) + remaining
+                continue
+            remaining = float(order["qty"] or 0.0) - float(order["filled_qty"] or 0.0)
+            if remaining <= 0:
+                continue
+            per_symbol.setdefault(order["symbol"], []).append(
+                (order.get("oco_group"), remaining)
+            )
+
+        reserved_qty: dict[str, float] = {}
+        for symbol, legs in per_symbol.items():
+            plain = sum(qty for group, qty in legs if not group)
+            groups: dict[str, float] = {}
+            for group, qty in legs:
+                if group:
+                    groups[group] = max(groups.get(group, 0.0), qty)
+            reserved_qty[symbol] = plain + sum(groups.values())
         return reserved_cash, reserved_qty
 
     # ------------------------------------------------------------------ account
@@ -195,6 +215,45 @@ class PaperService:
 
     def reset_account(self, starting_cash: float | None = None) -> dict[str, Any]:
         return self.store.reset_account(starting_cash, now=self._now())
+
+    def deposit(self, amount: float) -> dict[str, Any]:
+        """Add or remove virtual cash.
+
+        Withdrawals may not exceed settled cash, so the account cannot go
+        negative through the funds form.
+        """
+        self._require_account()
+        if not math.isfinite(amount) or amount == 0:
+            raise PaperError("amount must be a non-zero number")
+        if amount < 0:
+            cash = self.store.ledger()["cash"]
+            if abs(amount) > cash + 1e-9:
+                raise PaperError(
+                    f"cannot withdraw {abs(amount):,.2f} USD; settled cash is {cash:,.2f} USD"
+                )
+        return self.store.add_cash_flow(amount, now=self._now())
+
+    def cash_flows(self, limit: int = 50) -> list[dict[str, Any]]:
+        self._require_account()
+        return self.store.list_cash_flows(limit)
+
+    async def close_position(self, symbol: str) -> dict[str, Any]:
+        """Market-sell the whole position, cancelling its working exits first.
+
+        Reserved shares from a bracket would otherwise make the close look like
+        an oversell.
+        """
+        self._require_account()
+        symbol = validate_symbol(symbol)
+        for order in self.store.working_orders():
+            if order["symbol"] == symbol and order["side"] == "sell":
+                self.store.cancel(order["id"], now=self._now())
+        position = self.store.ledger()["positions"].get(symbol)
+        if not position or position["qty"] <= 0:
+            raise PaperError(f"no open position in {symbol}")
+        return await self.submit(
+            {"symbol": symbol, "side": "sell", "order_type": "market", "qty": position["qty"]}
+        )
 
     async def overview(self) -> dict[str, Any]:
         """Account, positions and P&L in one call. Reconciles first, then marks."""
@@ -205,6 +264,16 @@ class PaperService:
         quotes, errors = await self._quotes_for(positions + [
             order["symbol"] for order in self.store.working_orders()
         ])
+
+        bracket_prices: dict[str, dict[str, float]] = {}
+        for working in self.store.working_orders():
+            if working["side"] != "sell" or not working.get("parent_id"):
+                continue
+            slot = bracket_prices.setdefault(working["symbol"], {})
+            if working["order_type"] == "limit" and working.get("limit_price"):
+                slot["take_profit"] = float(working["limit_price"])
+            elif working.get("stop_price"):
+                slot["stop_loss"] = float(working["stop_price"])
 
         rows: list[dict[str, Any]] = []
         positions_value = 0.0
@@ -239,6 +308,8 @@ class PaperService:
                     "stale": bool(quote.stale) if quote else True,
                     "currency": (quote.currency if quote else None) or USD,
                     "market": (quote.market if quote else None) or "US",
+                    "take_profit": bracket_prices.get(symbol, {}).get("take_profit"),
+                    "stop_loss": bracket_prices.get(symbol, {}).get("stop_loss"),
                 }
             )
 
@@ -337,6 +408,8 @@ class PaperService:
         limit_price = payload.get("limit_price")
         stop_price = payload.get("stop_price")
         tif = payload.get("tif") or "day"
+        take_profit = payload.get("take_profit")
+        stop_loss = payload.get("stop_loss")
         client_order_id = payload.get("client_order_id")
 
         if client_order_id:
@@ -370,6 +443,12 @@ class PaperService:
             raise PaperError("stop_price must be positive")
         if tif not in ("day", "gtc"):
             raise PaperError("tif must be day or gtc")
+        if (take_profit or stop_loss) and side != "buy":
+            raise PaperError("take profit / stop loss brackets attach to buys only")
+        if take_profit is not None and take_profit <= 0:
+            raise PaperError("take_profit must be positive")
+        if stop_loss is not None and stop_loss <= 0:
+            raise PaperError("stop_loss must be positive")
 
         quotes, errors = await self._quotes_for([symbol])
         quote = quotes.get(symbol)
@@ -379,6 +458,14 @@ class PaperService:
 
         price = float(quote.price)
         reference = float(limit_price or stop_price or price)
+        if take_profit is not None and take_profit <= reference:
+            raise PaperError(
+                f"take_profit must be above the entry price ({reference:.2f})"
+            )
+        if stop_loss is not None and stop_loss >= reference:
+            raise PaperError(
+                f"stop_loss must be below the entry price ({reference:.2f})"
+            )
         if notional is not None:
             qty = round(notional / price, 6)
             if qty <= 0:
@@ -430,11 +517,55 @@ class PaperService:
                 "session_date": session_date,
                 "expires_at": expires_at,
                 "reserved_cash": reservation,
+                "take_profit": take_profit,
+                "stop_loss": stop_loss,
             },
             now=now,
         )
         await self.reconcile()
+        filled = self.store.get_order(order["id"])
+        self._place_brackets(filled, self._now())
         return self.store.get_order(order["id"])
+
+    def _place_brackets(self, order: dict[str, Any], now: datetime) -> None:
+        """Attach take-profit and stop-loss exits once the entry has filled.
+
+        Both legs are sells of the filled quantity in one OCO group, so whichever
+        triggers first cancels the other. They are only created on a fill: a
+        working entry has no position to protect yet.
+        """
+        if order.get("side") != "buy" or order.get("status") != "filled":
+            return
+        take_profit = order.get("take_profit")
+        stop_loss = order.get("stop_loss")
+        if not take_profit and not stop_loss:
+            return
+        if self.store.bracket_children(order["id"]):
+            return
+        qty = float(order.get("filled_qty") or 0.0)
+        if qty <= 0:
+            return
+        group = new_client_id()
+        common = {
+            "symbol": order["symbol"],
+            "side": "sell",
+            "qty": qty,
+            "tif": "gtc",
+            "status": "accepted",
+            "oco_group": group,
+            "parent_id": order["id"],
+            "session_date": order.get("session_date"),
+        }
+        if take_profit:
+            self.store.insert_order(
+                {**common, "order_type": "limit", "limit_price": float(take_profit)},
+                now=now,
+            )
+        if stop_loss:
+            self.store.insert_order(
+                {**common, "order_type": "stop", "stop_price": float(stop_loss)},
+                now=now,
+            )
 
     def _rejected(
         self,
@@ -542,6 +673,7 @@ class PaperService:
                     "paper fill order=%s %s %s %g @ %.4f",
                     order["id"], order["side"], order["symbol"], qty, price,
                 )
+                self._place_brackets(self.store.get_order(order["id"]), now)
         return filled
 
     # -------------------------------------------------------------- performance

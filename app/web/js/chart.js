@@ -99,6 +99,7 @@ export class Chart {
     this.tool = 'cursor';
     this.drawings = [];
     this.printDrawings = [];
+    this.position = null; // {qty, avgCost, takeProfit, stopLoss, marketValue, pnl}
     this.draft = null;
     this.measure = null;
     this.hoverIndex = null;
@@ -156,6 +157,12 @@ export class Chart {
   setLog(on) { this.log = !!on; this.dirty = true; }
 
   setDrawings(list) { this.drawings = Array.isArray(list) ? list.slice() : []; this.dirty = true; }
+
+  // Paper position overlay: entry, take-profit and stop-loss price lines.
+  setPosition(position) {
+    this.position = position && position.qty ? position : null;
+    this.dirty = true;
+  }
 
   setTool(tool) {
     this.tool = tool;
@@ -424,6 +431,9 @@ export class Chart {
     const prevClose = this.meta.previousClose ?? candles[candles.length - 2]?.close;
     const up = prevClose == null ? true : last.close >= prevClose;
     this._priceMarker(ctx, L, y, last.close, up, prevClose);
+
+    // paper position (entry / TP / SL)
+    if (this.position) this._positionOverlay(ctx, L, y, last.close);
 
     // drawings
     this._drawings(ctx, L, x, y, start, end, candles);
@@ -871,6 +881,60 @@ export class Chart {
         last: c,
       });
     }
+  }
+
+  /* ---------------------------------------------------------- paper position */
+  _positionOverlay(ctx, L, y, lastClose) {
+    const pos = this.position;
+    if (!pos || !pos.avgCost) return;
+    const rows = [
+      { price: pos.avgCost, color: C.gold, label: 'Entry', dash: [5, 4] },
+    ];
+    if (pos.takeProfit) {
+      rows.push({ price: pos.takeProfit, color: C.up, label: 'TP', dash: [2, 3] });
+    }
+    if (pos.stopLoss) {
+      rows.push({ price: pos.stopLoss, color: C.down, label: 'SL', dash: [2, 3] });
+    }
+
+    ctx.save();
+    ctx.font = '10px "SF Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    for (const row of rows) {
+      const py = clamp(y(row.price), L.main.top, L.main.bottom);
+      ctx.strokeStyle = hexA(row.color, 0.55);
+      ctx.lineWidth = 1;
+      ctx.setLineDash(row.dash);
+      ctx.beginPath();
+      ctx.moveTo(L.left, py);
+      ctx.lineTo(L.right, py);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const text = `${row.label} ${this._fmtPrice(row.price)}`;
+      const width = ctx.measureText(text).width + 10;
+      ctx.fillStyle = hexA(row.color, 0.16);
+      ctx.fillRect(L.right + 2, py - 8, width, 15);
+      ctx.fillStyle = row.color;
+      ctx.fillText(text, L.right + 7, py);
+    }
+
+    // P&L badge on the entry line, TradingView-style.
+    if (lastClose != null) {
+      const pnl = (lastClose - pos.avgCost) * pos.qty;
+      const pct = ((lastClose - pos.avgCost) / pos.avgCost) * 100;
+      const color = pnl >= 0 ? C.up : C.down;
+      const text = `${pos.qty} share${pos.qty === 1 ? '' : 's'} · ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)} (${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%)`;
+      const py = clamp(y(pos.avgCost), L.main.top, L.main.bottom);
+      const width = ctx.measureText(text).width + 12;
+      ctx.fillStyle = hexA(color, 0.14);
+      ctx.fillRect(L.left + 8, py - 9, width, 17);
+      ctx.fillStyle = color;
+      ctx.fillText(text, L.left + 14, py);
+    }
+    ctx.restore();
   }
 
   /* ---------------------------------------------------------------- drawings */

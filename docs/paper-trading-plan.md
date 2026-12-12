@@ -1,6 +1,6 @@
 # Paper trading + personal dashboard
 
-Status: **phases 1–2 shipped in the Python server; the Rust port is phase 4.**
+Status: **phases 1–3 shipped in the Python server; the Rust port is phase 4.**
 An account you own inside Tradeview, with a dashboard that answers "how am I
 actually doing?" without a broker, a paid API, or a third-party UI.
 
@@ -132,7 +132,18 @@ for order in working_orders():
 
 All under `/paper`, same JSON error envelope as the rest of the app.
 Implemented in `app/api/routes_paper.py`, `app/services/paper.py` and
-`app/storage/paper.py`; the dashboard is `app/web/js/paper.js`.
+`app/storage/paper.py`; the dashboard is `app/web/js/paper.js` and the chart
+dock is `app/web/js/trade-panel.js`.
+
+Funds are **contributed capital**: `starting_cash` grows with each deposit and
+shrinks with each withdrawal, so `total_pnl = equity − contributed` keeps
+measuring trading profit instead of the account's size. Withdrawals are capped
+at settled cash.
+
+Bracket exits are created only after the entry fills. The take-profit limit and
+the stop-loss stop are both GTC sells of the filled quantity in one `oco_group`;
+filling one cancels the other in the same transaction, and the pair reserves the
+position once (at the larger leg) rather than twice.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -196,7 +207,7 @@ the Python implementation stays the reference the Rust code is checked against.
 | --- | --- | --- |
 | 1 ✅ | Schema, ledger, market/limit/stop fills, cash checks, `/paper/account`, `/paper/orders`, `/paper/positions` | `curl` a buy, see the position |
 | 2 ✅ | Dashboard page: header, ticket, positions, orders, equity curve | usable personal dashboard |
-| 3 | Performance stats, snapshots, reset, plain-language reject reasons | "how am I doing?" answer |
+| 3 ✅ | Performance stats, snapshots, reset, plain-language reject reasons, bracket TP/SL (OCO), deposits/withdrawals, one-click close, TradingView-style chart dock and header Buy/Sell | "how am I doing?" answer, with funds and exits managed from the chart |
 | 4 | Rust port + parity fixtures (Rust answers `/paper/*` with 501 until then) | both servers agree |
 | 5 | Multi-currency (native + FX at fill), dividends credited from `corporate_actions.parquet` | non-US venues tradable |
 | 6 | Shorting, partial fills, optional Alpaca paper backend | completeness, only if wanted |

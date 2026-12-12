@@ -222,6 +222,22 @@
               </span>
             </div>
           </div>
+
+          <div class="trade-dock glass" id="tradeDock" aria-label="Paper trading panel">
+            <div class="td-head">
+              <div class="td-tabs" role="tablist" aria-label="Paper trading views">
+                <button class="td-tab is-active" role="tab" data-tab="positions" aria-selected="true">Positions <span class="td-count"></span></button>
+                <button class="td-tab" role="tab" data-tab="orders" aria-selected="false">Orders <span class="td-count"></span></button>
+                <button class="td-tab" role="tab" data-tab="history" aria-selected="false">History <span class="td-count"></span></button>
+              </div>
+              <div class="td-summary" id="tdSummary"></div>
+              <div class="td-actions" id="tdActions"></div>
+              <button class="icon-btn sm" id="tdCollapse" aria-label="Collapse panel" title="Collapse panel">
+                <svg class="ic"><use href="#i-chevron-down"/></svg>
+              </button>
+            </div>
+            <div class="td-body" id="tdBody"></div>
+          </div>
         </section>
 
         <section class="page" id="page-markets" aria-label="Markets"></section>

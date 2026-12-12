@@ -18,6 +18,9 @@ import {
 } from './ui.js';
 import { renderMarkets, prefetchMarkets, renderScreener, renderNews, renderAlerts, renderSettings } from './pages.js';
 import { renderPaper } from './paper.js';
+import {
+  initTradePanel, refreshTradePanel, applyChartPosition, openTicket,
+} from './trade-panel.js';
 
 /* ------------------------------------------------------------------ constants */
 const CHART_TYPES = [
@@ -106,6 +109,7 @@ function initChart() {
   chart.setMeta({ symbol: state.symbol, tf: state.tf, adjusted: state.adjust, currency: quoteCache.get(state.symbol)?.currency });
   chart.setTool('cursor');
   updateChipStates();
+  initTradePanel({ ...pageContext(), getChart: () => chart });
 }
 
 /* ---------------------------------------------------------------- market clock */
@@ -265,7 +269,11 @@ async function openSymbol(symbol, { initial = false } = {}) {
   if (!initial) loadCompareData();
   if (state.rightOpen && !isNarrowPanel()) renderRight(state.rightTab);
   refreshStatus();
-  if (state.view === 'chart') $('#chartCanvas')?.focus?.({ preventScroll: true });
+  if (state.view === 'chart') {
+    applyChartPosition(clean);
+    refreshTradePanel({ quiet: true });
+    $('#chartCanvas')?.focus?.({ preventScroll: true });
+  }
 }
 
 function updateTopQuoteName() {
@@ -433,6 +441,10 @@ function renderChartHead() {
       <div class="ch-stat"><span>Volume</span><b id="chVolume">${volume != null ? fmtVolume(volume) : '—'}</b></div>
       <div class="ch-stat"><span>Mkt cap</span><b id="chCap">${cap ? fmtCompact(cap) : '—'}</b></div>
     </div>
+    <div class="ch-trade">
+      <button class="btn btn-sm btn-buy" id="chBuy" title="Paper buy (Shift+B)">Buy</button>
+      <button class="btn btn-sm btn-sell" id="chSell" title="Paper sell (Shift+S)">Sell</button>
+    </div>
     <div class="ch-actions">
       <button class="icon-btn ${inList ? 'is-on' : ''}" id="chStar" title="${inList ? 'Remove from watchlist' : 'Add to watchlist'}" aria-label="Toggle watchlist">
         ${icon('star')}
@@ -443,6 +455,8 @@ function renderChartHead() {
   $('#chStar').addEventListener('click', () => toggleCurrentSymbol());
   $('#chAlert').addEventListener('click', () => { showRightPanel('alerts'); });
   $('#chDetails').addEventListener('click', () => showRightPanel('overview'));
+  $('#chBuy').addEventListener('click', () => openTicket('buy'));
+  $('#chSell').addEventListener('click', () => openTicket('sell'));
 }
 
 function updateChartHeadQuote() {
@@ -1434,6 +1448,10 @@ function goto(view, { silent = false } = {}) {
   if (view === 'news') renderNews($('#page-news'), pageContext());
   if (view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
   if (view === 'settings') renderSettings($('#page-settings'), pageContext());
+  if (view === 'chart') {
+    applyChartPosition();
+    refreshTradePanel({ quiet: true });
+  }
 }
 
 function pageContext() {
@@ -1442,6 +1460,7 @@ function pageContext() {
     state,
     quotes: quoteCache,
     openSymbol,
+    goto,
     toast,
     addAlert: createAlert,
     removeAlert: deleteAlert,

@@ -103,6 +103,10 @@ SKIP_FIELDS = {
     "provider_calls",
     "last_error",
     "published_at",
+    # Whether this particular request had to fall back to cached data depends on
+    # each server's breaker/backoff history, not on the data contract. Both
+    # sides still report the same candles and the same `missing_ranges`.
+    "stale",
 }
 
 # Live quote numbers drift between two calls; history and static data do not.

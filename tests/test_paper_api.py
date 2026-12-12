@@ -125,3 +125,79 @@ def test_performance_after_trade(client):
     payload = client.get("/paper/performance", params={"window": "1m"}).json()
     assert payload["stats"]["closed_trades"] == 0
     assert payload["points"][-1]["equity"] > 0
+
+
+def test_deposit_and_withdraw(client):
+    client.post("/paper/account", json={"starting_cash": 10_000})
+    added = client.post("/paper/account/funds", json={"amount": 5_000, "note": "top up"})
+    assert added.status_code == 200
+    assert added.json()["cash"] == 15_000
+    assert added.json()["total_pnl"] == 0
+
+    removed = client.post("/paper/account/funds", json={"amount": -2_000})
+    assert removed.status_code == 200
+    assert removed.json()["cash"] == 13_000
+
+    flows = client.get("/paper/account/funds").json()["flows"]
+    assert [flow["amount"] for flow in flows] == [-2_000, 5_000]
+
+
+def test_withdrawal_above_cash_is_rejected(client):
+    client.post("/paper/account", json={"starting_cash": 1_000})
+    response = client.post("/paper/account/funds", json={"amount": -5_000})
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "paper_error"
+
+
+def test_order_with_brackets_creates_oco_children(client):
+    client.post("/paper/account", json={"starting_cash": 10_000})
+    order = client.post(
+        "/paper/orders",
+        json={
+            "symbol": "AAPL", "side": "buy", "order_type": "market", "qty": 2,
+            "take_profit": 130, "stop_loss": 80,
+        },
+    ).json()
+    assert order["status"] == "filled"
+
+    positions = client.get("/paper/positions").json()["positions"]
+    assert positions[0]["take_profit"] == 130
+    assert positions[0]["stop_loss"] == 80
+
+    orders = client.get("/paper/orders", params={"status": "working"}).json()["orders"]
+    assert len(orders) == 2
+    assert {row["side"] for row in orders} == {"sell"}
+    assert len({row["oco_group"] for row in orders}) == 1
+
+
+def test_close_position_endpoint(client):
+    client.post("/paper/account", json={"starting_cash": 10_000})
+    client.post(
+        "/paper/orders",
+        json={"symbol": "AAPL", "side": "buy", "order_type": "market", "qty": 3},
+    )
+    response = client.post("/paper/positions/AAPL/close")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["side"] == "sell" and body["status"] == "filled"
+    assert client.get("/paper/positions").json()["positions"] == []
+
+
+def test_close_position_without_a_position_is_400(client):
+    client.post("/paper/account", json={"starting_cash": 10_000})
+    response = client.post("/paper/positions/AAPL/close")
+    assert response.status_code == 400
+    assert "no open position" in response.json()["detail"]["message"]
+
+
+def test_bracket_must_surround_entry(client):
+    client.post("/paper/account", json={"starting_cash": 10_000})
+    response = client.post(
+        "/paper/orders",
+        json={
+            "symbol": "AAPL", "side": "buy", "order_type": "market", "qty": 1,
+            "take_profit": 50,
+        },
+    )
+    assert response.status_code == 400
+    assert "take_profit" in response.json()["detail"]["message"]

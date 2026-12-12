@@ -32,6 +32,11 @@ class ResetIn(BaseModel):
     starting_cash: float | None = Field(default=None, gt=0, le=100_000_000)
 
 
+class FundsIn(BaseModel):
+    amount: float = Field(description="Positive deposits, negative withdrawals")
+    note: str | None = Field(default=None, max_length=120)
+
+
 class OrderIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=24)
     side: Literal["buy", "sell"]
@@ -41,6 +46,8 @@ class OrderIn(BaseModel):
     limit_price: float | None = Field(default=None, gt=0)
     stop_price: float | None = Field(default=None, gt=0)
     tif: Literal["day", "gtc"] = "day"
+    take_profit: float | None = Field(default=None, gt=0)
+    stop_loss: float | None = Field(default=None, gt=0)
     client_order_id: str | None = Field(default=None, min_length=8, max_length=64)
 
 
@@ -93,11 +100,41 @@ async def reset_account(payload: ResetIn, request: Request) -> dict[str, Any]:
         raise _translate(exc) from exc
 
 
+@router.post("/paper/account/funds")
+async def funds(payload: FundsIn, request: Request) -> dict[str, Any]:
+    service = _service(request)
+    try:
+        service.deposit(payload.amount)
+        return await service.overview()
+    except (PaperError, PaperNotFound) as exc:
+        raise _translate(exc) from exc
+
+
+@router.get("/paper/account/funds")
+async def list_funds(request: Request) -> dict[str, Any]:
+    service = _service(request)
+    try:
+        return {"flows": service.cash_flows()}
+    except NoPaperAccount as exc:
+        raise _translate(exc) from exc
+
+
 @router.post("/paper/orders", status_code=status.HTTP_201_CREATED)
 async def submit_order(payload: OrderIn, request: Request) -> dict[str, Any]:
     service = _service(request)
     try:
         return await service.submit(payload.model_dump())
+    except (PaperError, PaperConflict, PaperNotFound) as exc:
+        raise _translate(exc) from exc
+
+
+@router.post("/paper/positions/{symbol}/close")
+async def close_position(symbol: str, request: Request) -> dict[str, Any]:
+    service = _service(request)
+    try:
+        return await service.close_position(symbol)
+    except ValueError as exc:
+        raise _error(exc, "invalid_symbol", status.HTTP_400_BAD_REQUEST) from exc
     except (PaperError, PaperConflict, PaperNotFound) as exc:
         raise _translate(exc) from exc
 

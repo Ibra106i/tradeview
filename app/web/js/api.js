@@ -133,6 +133,18 @@ export const api = {
   paperPerformance(window = 'all') {
     return request('/paper/performance', { params: { window } });
   },
+  paperFills(symbol) {
+    return request('/paper/fills', { params: symbol ? { symbol } : undefined });
+  },
+  paperFunds(amount, note) {
+    return request('/paper/account/funds', { method: 'POST', body: { amount, note } });
+  },
+  paperCashFlows() {
+    return request('/paper/account/funds');
+  },
+  closePaperPosition(symbol) {
+    return request(`/paper/positions/${encodeURIComponent(symbol)}/close`, { method: 'POST' });
+  },
 };
 
 export default api;

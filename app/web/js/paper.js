@@ -1,7 +1,7 @@
 /* Paper trading — a simulated account over delayed quotes, own dashboard. */
 
 import { $, $$, esc, icon, fmtPct, fmtDateTime, signedClass } from './util.js';
-import { toast, confirmDialog } from './ui.js';
+import { toast, confirmDialog, openModal } from './ui.js';
 
 const WINDOWS = [
   ['1m', '1M'],
@@ -24,6 +24,8 @@ const state = {
   window: '1m',
   account: null,
   orders: [],
+  fills: [],
+  flows: [],
   performance: null,
   quote: null,
   poll: null,
@@ -131,12 +133,16 @@ export async function renderPaper(el, ctx) {
   }
   if (!el.isConnected) return;
 
-  const [orders, performance] = await Promise.all([
+  const [orders, includes, performance, funds] = await Promise.all([
     ctx.api.paperOrders().catch(() => ({ orders: [] })),
+    ctx.api.paperFills().catch(() => ({ fills: [] })),
     ctx.api.paperPerformance(state.window).catch(() => null),
+    ctx.api.paperCashFlows().catch(() => ({ flows: [] })),
   ]);
   if (!el.isConnected) return;
   state.orders = orders.orders || [];
+  state.fills = includes.fills || [];
+  state.flows = funds.flows || [];
   state.performance = performance;
 
   el.innerHTML = `
@@ -175,6 +181,10 @@ export async function renderPaper(el, ctx) {
         <div class="card">
           <div class="card-head"><div class="card-title">Orders</div><div class="muted" id="ppOrderMeta"></div></div>
           <div class="card-body" style="padding:0 8px 8px"><div id="ppOrders"></div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="card-title">History</div><div class="muted" id="ppFillMeta"></div></div>
+          <div class="card-body" style="padding:0 8px 8px"><div id="ppFills"></div></div>
         </div>
       </div>
       <div class="paper-stack">
@@ -228,11 +238,30 @@ export async function renderPaper(el, ctx) {
                 <label class="paper-label" for="ptNotional">or notional (USD, market buys)</label>
                 <input class="field" id="ptNotional" type="number" min="0" step="1" placeholder="optional" inputmode="decimal">
               </div>
+              <div class="paper-row2" id="ptBracketWrap">
+                <div>
+                  <label class="paper-label" for="ptTp">Take profit</label>
+                  <input class="field" id="ptTp" type="number" min="0" step="0.01" placeholder="optional" inputmode="decimal">
+                </div>
+                <div>
+                  <label class="paper-label" for="ptSl">Stop loss</label>
+                  <input class="field" id="ptSl" type="number" min="0" step="0.01" placeholder="optional" inputmode="decimal">
+                </div>
+              </div>
               <div class="paper-estimate" id="ptEstimate">Enter a symbol to see the last price.</div>
               <button class="btn btn-gold" id="ptSubmit">Submit paper order</button>
               <div class="paper-foot">Fills are simulated at the delayed quote ± 5 bps, and only while the venue is open or in post-market. Nothing is sent to a broker.</div>
             </div>
           </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="card-title">Funds</div>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm btn-ghost" id="ppDeposit">${icon('plus')} Deposit</button>
+              <button class="btn btn-sm btn-ghost" id="ppWithdraw">Withdraw</button>
+            </div>
+          </div>
+          <div class="card-body" id="ppFunds"></div>
         </div>
         <div class="card">
           <div class="card-head"><div class="card-title">Statistics</div></div>
@@ -244,9 +273,13 @@ export async function renderPaper(el, ctx) {
   $('#ppStats', el).innerHTML = statsMarkup(state.account);
   paintPositions(el, ctx);
   paintOrders(el, ctx);
+  paintHistory(el);
+  paintFunds(el);
   paintPerformance(el);
   drawCurve($('#ppCurve', el), state.performance);
 
+  $('#ppDeposit', el).addEventListener('click', () => openFundsDialog(el, ctx, 'deposit'));
+  $('#ppWithdraw', el).addEventListener('click', () => openFundsDialog(el, ctx, 'withdraw'));
   $('#ppRefresh', el).addEventListener('click', () => refresh(el, ctx));
   $('#ppReset', el).addEventListener('click', async () => {
     const ok = await confirmDialog({
@@ -293,18 +326,24 @@ export async function renderPaper(el, ctx) {
 
 async function refresh(el, ctx) {
   try {
-    const [account, orders, performance] = await Promise.all([
+    const [account, orders, fills, performance, funds] = await Promise.all([
       ctx.api.paperAccount(),
       ctx.api.paperOrders(),
+      ctx.api.paperFills(),
       ctx.api.paperPerformance(state.window),
+      ctx.api.paperCashFlows(),
     ]);
     if (!el.isConnected) return;
     state.account = account;
     state.orders = orders.orders || [];
+    state.fills = fills.fills || [];
+    state.flows = funds.flows || [];
     state.performance = performance;
     $('#ppStats', el).innerHTML = statsMarkup(account);
     paintPositions(el, ctx);
     paintOrders(el, ctx);
+    paintHistory(el);
+    paintFunds(el);
     paintPerformance(el);
     drawCurve($('#ppCurve', el), performance);
   } catch {
@@ -346,7 +385,7 @@ function paintPositions(el, ctx) {
   box.innerHTML = `
     <div class="tbl-wrap" style="max-height:none">
       <table class="tbl">
-        <thead><tr><th>Symbol</th><th class="num">Qty</th><th class="num">Avg</th><th class="num">Last</th><th class="num">Value</th><th class="num">Day</th><th class="num">Unreal.</th><th class="num">Wt</th></tr></thead>
+        <thead><tr><th>Symbol</th><th class="num">Qty</th><th class="num">Avg</th><th class="num">Last</th><th class="num">Value</th><th class="num">Day</th><th class="num">Unreal.</th><th class="num">TP / SL</th><th class="num" title="Portfolio weight">Wt</th><th></th></tr></thead>
         <tbody>
           ${rows.map((row) => `
             <tr data-symbol="${esc(row.symbol)}">
@@ -357,18 +396,162 @@ function paintPositions(el, ctx) {
               <td class="num mono">${money(row.market_value)}</td>
               <td class="num mono ${signedClass(row.day_change)}">${signedMoney(row.day_change)}</td>
               <td class="num mono ${signedClass(row.unrealized_pnl)}">${signedMoney(row.unrealized_pnl)}</td>
+              <td class="num mono td-bracket">
+                <span class="up">${row.take_profit ? money(row.take_profit) : '—'}</span>
+                <span class="down">${row.stop_loss ? money(row.stop_loss) : '—'}</span>
+              </td>
               <td class="num mono muted">${row.weight.toFixed(1)}%</td>
+              <td class="num"><button class="btn btn-sm btn-ghost" data-close-pos="${esc(row.symbol)}">Close</button></td>
             </tr>`).join('')}
         </tbody>
       </table>
     </div>`;
   $$('tr[data-symbol]', box).forEach((tr) => {
-    tr.addEventListener('click', () => {
+    tr.addEventListener('click', (event) => {
+      if (event.target.closest('[data-close-pos]')) return;
       const input = $('#ptSymbol', el);
       input.value = tr.dataset.symbol;
       input.dispatchEvent(new Event('input'));
       input.focus();
     });
+  });
+  $$('[data-close-pos]', box).forEach((btn) => {
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const symbol = btn.dataset.closePos;
+      const ok = await confirmDialog({
+        title: `Close ${symbol}?`,
+        message: 'A market sell for the whole position is submitted at the delayed quote. Working take-profit and stop-loss exits are cancelled first.',
+        confirmLabel: 'Close position',
+        danger: true,
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        const order = await ctx.api.closePaperPosition(symbol);
+        toast({
+          title: order.status === 'filled' ? `Closed ${symbol}` : `Close working for ${symbol}`,
+          message: order.status === 'filled' ? `simulated at ${money(order.avg_fill_price)}` : 'fills while the venue is open',
+          type: 'success',
+        });
+        await refresh(el, ctx);
+      } catch (err) {
+        btn.disabled = false;
+        toast({ title: 'Close failed', message: err.message, type: 'error' });
+      }
+    });
+  });
+}
+
+function paintHistory(el) {
+  const box = $('#ppFills', el);
+  const rows = state.fills || [];
+  $('#ppFillMeta', el).textContent = rows.length ? `${rows.length} fill${rows.length === 1 ? '' : 's'}` : '';
+  if (!rows.length) {
+    box.innerHTML = `<div class="empty" style="padding:22px 10px">${icon('info')}<span>No fills yet. Executed orders appear here with their price and slippage.</span></div>`;
+    return;
+  }
+  box.innerHTML = `
+    <div class="tbl-wrap" style="max-height:none">
+      <table class="tbl">
+        <thead><tr><th>Filled</th><th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Slip</th><th>Source</th></tr></thead>
+        <tbody>
+          ${rows.slice(0, 40).map((row) => `
+            <tr>
+              <td class="mono muted">${esc(fmtDateTime(row.filled_at, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
+              <td><span class="sym">${esc(row.symbol)}</span></td>
+              <td class="${row.side === 'buy' ? 'up' : 'down'}">${esc(row.side)}</td>
+              <td class="num mono">${qty(row.qty)}</td>
+              <td class="num mono">${money(row.price)}</td>
+              <td class="num mono muted">${row.slippage_bps != null ? `${Number(row.slippage_bps).toFixed(1)} bps` : '—'}</td>
+              <td class="muted">${esc(row.quote_source || 'delayed')}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function paintFunds(el) {
+  const box = $('#ppFunds', el);
+  if (!box) return;
+  const account = state.account;
+  const flows = state.flows || [];
+  box.innerHTML = `
+    <div class="paper-kv" style="margin-bottom:10px">
+      <div><span>Cash</span><b>${money(account.cash)}</b></div>
+      <div><span>Contributed</span><b>${money(account.account.starting_cash)}</b></div>
+      <div><span>Total P&amp;L</span><b class="${signedClass(account.total_pnl)}">${signedMoney(account.total_pnl)}</b></div>
+      <div><span>Return</span><b class="${signedClass(account.total_return_pct)}">${fmtPct(account.total_return_pct)}</b></div>
+    </div>
+    ${flows.length ? `<div class="paper-flows">${flows.slice(0, 6).map((flow) => `
+      <div><span>${esc(fmtDateTime(flow.at, { month: 'short', day: 'numeric' }))}</span>
+        <b class="${flow.amount > 0 ? 'up' : 'down'}">${signedMoney(flow.amount)}</b>
+        <em>${esc(flow.note || (flow.amount > 0 ? 'deposit' : 'withdrawal'))}</em></div>`).join('')}</div>`
+    : '<div class="paper-foot">No deposits or withdrawals yet. Contributed capital is what total P&amp;L is measured against.</div>'}`;
+}
+
+function openFundsDialog(el, ctx, mode = 'deposit') {
+  let current = mode;
+  const { modal, close } = openModal(`
+    <div class="modal-head">
+      <div>
+        <div class="modal-title">Manage <span id="pfMode">${esc(current)}</span></div>
+        <div class="modal-sub">Virtual cash only. Withdrawals are capped at settled cash.</div>
+      </div>
+      <button class="icon-btn sm" data-close aria-label="Close">${icon('x')}</button>
+    </div>
+    <div class="ticket-grid">
+      <div class="seg seg-full" id="pfSide" role="group" aria-label="Funds action">
+        <button data-mode="deposit" class="${current === 'deposit' ? 'is-active' : ''}">Deposit</button>
+        <button data-mode="withdraw" class="${current === 'withdraw' ? 'is-active' : ''}">Withdraw</button>
+      </div>
+      <div>
+        <label class="paper-label" for="pfAmount">Amount (USD)</label>
+        <input class="field" id="pfAmount" type="number" min="0" step="100" value="1000" inputmode="decimal">
+      </div>
+      <div>
+        <label class="paper-label" for="pfNote">Note (optional)</label>
+        <input class="field" id="pfNote" maxlength="120" placeholder="monthly top-up">
+      </div>
+      <div class="ticket-avail">
+        <span>Cash</span><b>${money(state.account.cash)}</b>
+        <span>Contributed</span><b>${money(state.account.account.starting_cash)}</b>
+      </div>
+      <button class="btn btn-gold btn-block" id="pfSubmit">Deposit funds</button>
+    </div>`);
+
+  const amount = modal.querySelector('#pfAmount');
+  const note = modal.querySelector('#pfNote');
+  const submit = modal.querySelector('#pfSubmit');
+  const label = modal.querySelector('#pfMode');
+
+  modal.querySelectorAll('#pfSide button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      current = btn.dataset.mode;
+      modal.querySelectorAll('#pfSide button').forEach((other) => other.classList.toggle('is-active', other === btn));
+      label.textContent = current;
+      submit.textContent = current === 'deposit' ? 'Deposit funds' : 'Withdraw funds';
+      submit.classList.toggle('btn-danger', current === 'withdraw');
+      submit.classList.toggle('btn-gold', current !== 'withdraw');
+    });
+  });
+
+  submit.addEventListener('click', async () => {
+    const value = Number(amount.value);
+    if (!Number.isFinite(value) || value <= 0) {
+      toast({ title: 'Enter a positive amount', type: 'error' });
+      return;
+    }
+    submit.disabled = true;
+    try {
+      await ctx.api.paperFunds(current === 'withdraw' ? -value : value, note.value || undefined);
+      close();
+      toast({ title: current === 'withdraw' ? 'Funds withdrawn' : 'Funds added', message: money(value), type: 'success' });
+      await refresh(el, ctx);
+    } catch (err) {
+      submit.disabled = false;
+      toast({ title: 'Funds update failed', message: err.message, type: 'error' });
+    }
   });
 }
 
@@ -563,6 +746,8 @@ function bindTicket(el, ctx) {
   const tifInput = $('#ptTif', el);
   const limitInput = $('#ptLimit', el);
   const stopInput = $('#ptStop', el);
+  const tpInput = $('#ptTp', el);
+  const slInput = $('#ptSl', el);
   const submit = $('#ptSubmit', el);
   let side = 'buy';
   let quoteTimer = null;
@@ -573,6 +758,7 @@ function bindTicket(el, ctx) {
     $('#ptStopWrap', el).hidden = !['stop', 'stop_limit'].includes(type);
     $('#ptNotionalWrap', el).hidden = !(side === 'buy' && type === 'market');
     if (side === 'buy' && type === 'market') $('#ptNotionalWrap', el).hidden = false;
+    $('#ptBracketWrap', el).hidden = side !== 'buy';
     submit.classList.toggle('btn-danger', side === 'sell');
     submit.classList.toggle('btn-gold', side !== 'sell');
     paintEstimate();
@@ -647,6 +833,8 @@ function bindTicket(el, ctx) {
     else if (side === 'buy' && typeInput.value === 'market' && Number.isFinite(notional) && notional > 0) payload.notional = notional;
     if (['limit', 'stop_limit'].includes(typeInput.value)) payload.limit_price = Number(limitInput.value);
     if (['stop', 'stop_limit'].includes(typeInput.value)) payload.stop_price = Number(stopInput.value);
+    if (side === 'buy' && tpInput.value) payload.take_profit = Number(tpInput.value);
+    if (side === 'buy' && slInput.value) payload.stop_loss = Number(slInput.value);
 
     if (!payload.qty && !payload.notional) {
       toast({ title: 'Enter a quantity or notional', type: 'error' });
@@ -666,6 +854,8 @@ function bindTicket(el, ctx) {
         });
         qtyInput.value = '';
         notionalInput.value = '';
+        tpInput.value = '';
+        slInput.value = '';
       } else {
         toast({
           title: 'Order working',
@@ -674,6 +864,8 @@ function bindTicket(el, ctx) {
         });
         qtyInput.value = '';
         notionalInput.value = '';
+        tpInput.value = '';
+        slInput.value = '';
       }
       await refresh(el, ctx);
     } catch (err) {

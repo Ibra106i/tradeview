@@ -59,9 +59,13 @@ Method and the remaining eight risks: [`docs/rust-rewrite-review.md`](docs/rust-
 - **News & alerts** — per-symbol and market headlines, plus local price alerts
   evaluated while the tab is open.
 - **Paper trading** — your own simulated account in local SQLite: market, limit,
-  stop and stop-limit orders, cash and position checks, average-cost P&L, a daily
-  equity curve and honest stats. Fills are the delayed quote plus modelled
-  slippage, gated by the venue session, and the UI says `simulated` everywhere.
+  stop and stop-limit orders, bracket take-profit/stop-loss exits that cancel
+  each other (OCO), deposits and withdrawals, one-click position close,
+  average-cost P&L, a daily equity curve and honest stats. A TradingView-style
+  dock under the chart carries Positions / Orders / History plus Buy/Sell in the
+  chart header, and open positions draw their entry, TP and SL on the price
+  axis. Fills are the delayed quote plus modelled slippage, gated by the venue
+  session, and the UI says `simulated` everywhere.
 - **UI** — gold / black / forest-green / white liquid-glass design, responsive
   from phone to widescreen, keyboard and screen-reader friendly.
 
@@ -181,7 +185,9 @@ docs/                rewrite review, plan, screenshot
 | GET | `/paper/account` | cash, equity, day P&L, positions (simulated) |
 | POST | `/paper/account` | create the account, `{"starting_cash": 100000}` |
 | POST | `/paper/account/reset` | `{"confirm": true}`, keeps watchlists |
-| POST | `/paper/orders` | market/limit/stop/stop_limit, qty or notional |
+| GET/POST | `/paper/account/funds` | deposits/withdrawals and their history |
+| POST | `/paper/orders` | market/limit/stop/stop_limit, qty or notional, optional `take_profit`/`stop_loss` |
+| POST | `/paper/positions/{symbol}/close` | market-sell the whole position, cancelling its exits |
 | GET/DELETE | `/paper/orders[/{id}]` | list, inspect or cancel working orders |
 | GET | `/paper/positions` · `/paper/fills` | ledger views |
 | GET | `/paper/performance?window=1m` | equity curve, win rate, drawdown |
