@@ -249,14 +249,60 @@ def test_technicals_rating_is_a_documented_local_subset():
     rating = technicals_rating(candles)
 
     assert rating["method"] == "tradeview_local_v1"
-    assert rating["coverage"] == {"oscillators": 4, "moving_averages": 12}
+    assert rating["coverage"] == {
+        "oscillators": 4,
+        "moving_averages": 12,
+        "expected_oscillators": 4,
+        "expected_moving_averages": 12,
+        "bars": 260,
+        "complete": True,
+    }
     assert rating["summary"] in {"buy", "sell", "neutral"}
     assert len(rating["components"]) == 17  # 4 oscillators + 12 MAs + ADX
+    assert all(item["available"] is True for item in rating["components"])
     assert sum(rating["counts"].values()) == len(rating["components"])
     assert all(item["signal"] in {"buy", "sell", "neutral"} for item in rating["components"])
     names = {item["name"] for item in rating["components"]}
     assert {"RSI(14)", "ADX(14)", "SMA(200)", "EMA(10)"} <= names
     assert "Not TradingView's rating" in rating["note"]
+
+
+def test_technicals_rating_reports_short_history_instead_of_neutral():
+    # 60 bars: the 10/20/30/50 averages exist, the 100/200 ones do not. Those
+    # must be marked unavailable and left out of the counts, not counted as
+    # neutral signals that dilute the rating.
+    candles = [
+        bar(iso(datetime(2023, 1, 1, tzinfo=timezone.utc) + timedelta(days=index)),
+            100 + index, 102 + index, 99 + index, 101 + index, 1000)
+        for index in range(60)
+    ]
+    rating = technicals_rating(candles)
+    coverage = rating["coverage"]
+
+    assert coverage["bars"] == 60
+    assert coverage["complete"] is False
+    assert (coverage["oscillators"], coverage["moving_averages"]) == (4, 8)
+    missing = [item for item in rating["components"] if not item["available"]]
+    assert {item["name"] for item in missing} == {"SMA(100)", "SMA(200)", "EMA(100)", "EMA(200)"}
+    assert all(item["signal"] == "neutral" for item in missing)
+    assert sum(rating["counts"].values()) == 13
+    assert "unavailable rather than neutral" in rating["note"]
+
+
+def test_technicals_rating_accepts_aggregated_candles():
+    # aggregate_candles emits ``_ts`` rows; re-normalising them must not drop
+    # every bar and collapse the rating to the empty-series four-components.
+    daily = [
+        bar(iso(datetime(2023, 1, 2, tzinfo=timezone.utc) + timedelta(days=index)),
+            100 + index, 102 + index, 99 + index, 101 + index, 1000)
+        for index in range(260)
+    ]
+    weekly = aggregate_candles(daily, "1W")
+    rating = technicals_rating(weekly)
+
+    assert rating["coverage"]["bars"] == len(weekly)
+    assert len(rating["components"]) == 17
+    assert rating["price"] == pytest.approx(360.0, rel=1e-6)
 
 
 def test_technicals_rating_without_candles_is_neutral():

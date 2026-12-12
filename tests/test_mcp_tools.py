@@ -337,9 +337,48 @@ async def test_get_technicals_rating_reports_method_and_coverage(api):
     data = ok(await server.call_tool("get_technicals_rating", {"symbol": "AAPL"}))
     assert data["tv_symbol"] == "NASDAQ:AAPL"
     assert data["rating"]["method"] == "tradeview_local_v1"
-    assert data["rating"]["coverage"] == {"oscillators": 4, "moving_averages": 12}
+    # The fake history is 120 daily bars: the 200-period averages have no value,
+    # so coverage says 10 of 12 MAs rather than claiming a full rating.
+    assert data["rating"]["coverage"] == {
+        "oscillators": 4,
+        "moving_averages": 10,
+        "expected_oscillators": 4,
+        "expected_moving_averages": 12,
+        "bars": 120,
+        "complete": False,
+    }
     assert len(data["rating"]["components"]) == 17
     assert data["delayed"] is True
+    assert "full coverage" in data["coverage_note"]
+
+
+async def test_get_technicals_rating_aggregates_weekly_from_daily(api):
+    # Regression: aggregate_candles emits ``_ts`` rows, and normalise_candles
+    # used to ignore that key, dropping every bar and returning the empty-series
+    # rating (4 components) for 4h/1W/M.
+    _fake, server = api
+    data = ok(
+        await server.call_tool(
+            "get_technicals_rating", {"symbol": "AAPL", "interval": "1W"}
+        )
+    )
+    coverage = data["rating"]["coverage"]
+    assert coverage["bars"] < 120
+    assert len(data["rating"]["components"]) == 17
+    assert data["rating"]["price"] is not None
+    assert any(item["available"] for item in data["rating"]["components"])
+
+
+async def test_get_technicals_rating_accepts_tradingview_intervals(api):
+    _fake, server = api
+    for interval in ("4h", "1W", "M"):
+        data = ok(
+            await server.call_tool(
+                "get_technicals_rating", {"symbol": "AAPL", "interval": interval}
+            )
+        )
+        assert data["interval"] == interval
+        assert len(data["rating"]["components"]) == 17
 
 
 async def test_get_technicals_rating_rejects_unknown_interval(api):

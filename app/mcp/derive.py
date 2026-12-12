@@ -34,7 +34,9 @@ def normalise_candles(candles: Iterable[dict[str, Any]]) -> list[dict[str, Any]]
     rows: list[dict[str, Any]] = []
     for raw in candles:
         try:
-            ts = to_ts(raw.get("ts") or raw.get("t"))
+            # ``_ts`` is the normalised shape ``aggregate_candles`` emits; accept
+            # it so an aggregated series can be re-normalised by callers.
+            ts = to_ts(raw.get("ts") or raw.get("t") or raw.get("_ts"))
             row = {
                 "_ts": ts,
                 "o": float(raw.get("open", raw.get("o"))),
@@ -400,7 +402,8 @@ def technicals_rating(candles: Iterable[dict[str, Any]]) -> dict[str, Any]:
                 "name": name,
                 "group": group,
                 "value": _round(value),
-                "signal": signal,
+                "signal": signal if value is not None else "neutral",
+                "available": value is not None,
             }
         )
 
@@ -433,12 +436,42 @@ def technicals_rating(candles: Iterable[dict[str, Any]]) -> dict[str, Any]:
         ):
             add(name, "oscillators", value, signal)
 
+    # A signal only counts when the indicator actually has a value: a long
+    # SMA/EMA with too little history is unavailable, not "neutral".
     counts = {"buy": 0, "sell": 0, "neutral": 0}
     for item in components:
+        if not item["available"]:
+            continue
         counts[item["signal"]] = counts.get(item["signal"], 0) + 1
     summary = "buy" if counts["buy"] > counts["sell"] else "sell" if counts["sell"] > counts["buy"] else "neutral"
     ma_counts = _counts([item for item in components if item["group"] == "moving_averages"])
     osc_counts = _counts([item for item in components if item["group"] == "oscillators"])
+
+    expected_osc, expected_ma = 4, 12
+    osc_available = sum(
+        1 for item in components if item["group"] == "oscillators" and item["available"]
+    )
+    # ADX rides in the moving-average group but is not one of the documented 12.
+    ma_available = sum(
+        1
+        for item in components
+        if item["group"] == "moving_averages"
+        and item["available"]
+        and not item["name"].startswith("ADX")
+    )
+    complete = osc_available == expected_osc and ma_available == expected_ma
+
+    note = (
+        "Local subset of TradingView's proprietary Recommend aggregate "
+        "(4 oscillators, 12 moving averages). Not TradingView's rating."
+    )
+    if not complete:
+        note += (
+            f" Only {osc_available + ma_available} of {expected_osc + expected_ma} "
+            f"indicators have values in this {len(rows)}-bar window: the longest "
+            "SMA/EMA periods need more history, so they are unavailable rather "
+            "than neutral."
+        )
     return {
         "price": _round(price),
         "summary": summary,
@@ -448,12 +481,16 @@ def technicals_rating(candles: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "moving_average_counts": ma_counts,
         "oscillator_counts": osc_counts,
         "components": components,
-        "coverage": {"oscillators": 4, "moving_averages": 12},
+        "coverage": {
+            "oscillators": osc_available,
+            "moving_averages": ma_available,
+            "expected_oscillators": expected_osc,
+            "expected_moving_averages": expected_ma,
+            "bars": len(rows),
+            "complete": complete,
+        },
         "method": "tradeview_local_v1",
-        "note": (
-            "Local subset of TradingView's proprietary Recommend aggregate "
-            "(4 oscillators, 12 moving averages). Not TradingView's rating."
-        ),
+        "note": note,
     }
 
 
@@ -482,6 +519,8 @@ def _sign(value: float | None) -> str:
 def _counts(items: Sequence[dict[str, Any]]) -> dict[str, int]:
     out = {"buy": 0, "sell": 0, "neutral": 0}
     for item in items:
+        if not item.get("available", True):
+            continue
         out[item["signal"]] = out.get(item["signal"], 0) + 1
     return out
 

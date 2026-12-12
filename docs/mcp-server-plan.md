@@ -238,7 +238,7 @@ and a fake id would break clients that render it.
 | `run_screener` | `market?`, `filters?`, `sort_by?`, `sort_order?`, `limit?` (default 50, cap 500), `columns?`, `symbol_types?`, `filter_preset?`, `symbolset?` | `/symbols` pages (cached) + `/quotes` for explicit sets |
 | `get_symbol_data` | `symbol`, `columns?` | `/symbols/{symbol}` + `/quote` |
 | `get_symbol_data_batch` | `symbols[]` ≤ 50, `columns?` | `/quotes` + `/symbols` |
-| `get_technicals_rating` | `symbol`, `interval` (1m–1h or `1D`; `4h`/`1W`/`M` are aggregated by `get_ohlcv`, not here) | `/history` + `derive.py` |
+| `get_technicals_rating` | `symbol`, `interval` (`1m`–`1h`, `1D`, `4h`, `1W`, `M`) | `/history` + `derive.py` |
 
 **`run_screener` has a real constraint, and the tool description will say so.**
 We have 13,000+ directory rows with static fields and no bulk quote endpoint, so:
@@ -255,13 +255,25 @@ We have 13,000+ directory rows with static fields and no bulk quote endpoint, so
 
 `get_technicals_rating` is where parity needs a judgement call. TradingView's
 "Recommend" aggregate is a specific proprietary formula over 26 oscillators and
-moving averages. Ours would be a subset. The plan: keep the **name** so prompts
-and clients keep working, return `method: "tradeview_local_v1"`,
-`coverage: {oscillators: 4, moving_averages: 12}`, and a `note` stating it is a
-local subset, not TradingView's rating. Components: RSI(14), Stoch %K/%D,
-MACD(12,26,9), CCI(20), Momentum(10), EMA/SMA 10–200, ADX, plus three
-aggregates (summary / MA / oscillators). Computed in Python from `/history`
-candles; no new endpoint.
+moving averages. Ours is a stated subset: keep the **name** so prompts keep
+working, return `method: "tradeview_local_v1"`, and a `note` saying it is a local
+method, not TradingView's rating. Components: RSI(14), Stochastic %K(14,3,3),
+CCI(20), Momentum(10), SMA/EMA 10–200 and ADX — 4 oscillators and 12 moving
+averages, plus three aggregates (summary / MA / oscillators). Computed in Python
+from `/history` candles; no new endpoint.
+
+`interval` accepts `1m`–`1h`, `1D`, `4h`, `1W` and `M`. `4h` aggregates the `1h`
+feed and `1W`/`M` aggregate `1d`, using the same buckets as `get_ohlcv`.
+
+`coverage` reports what the series actually supports, not a claim:
+`{oscillators, moving_averages, expected_oscillators: 4,
+expected_moving_averages: 12, bars, complete}`. A long SMA/EMA with too little
+history is `available: false`, is left out of `counts`, and is described by a
+`coverage_note`, so a short window cannot look like a full rating built on
+neutral signals. In practice free `1h` history stops at about 60 days (the
+provider reports the gap in `out_of_capability`), so `4h` usually has 15 of 17
+components and says so; `1D`/`1W`/`M` reach full coverage for a listing with
+enough record.
 
 ### 6.5 News — 2/2, one partial
 
@@ -514,7 +526,9 @@ calendar. Moves coverage to 28/38.
 
 1. **`get_technicals_rating` honesty.** Keep TV's name with `method:
    tradeview_local_v1` and a documented subset. The payload says the number is
-   not TradingView's proprietary Recommend aggregate.
+   not TradingView's proprietary Recommend aggregate, and `coverage` counts only
+   indicators that actually have a value in the window, with a `coverage_note`
+   when history is too short.
 2. **Alerts.** Full server-side store, evaluator and `/alerts` routes, with the
    web UI migrated off `localStorage`. Delivery is explicitly `in_app`, with
    `delivered: false` on events; there is no email or push channel to pretend

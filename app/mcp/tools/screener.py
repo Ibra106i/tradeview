@@ -7,6 +7,7 @@ from typing import Any, Iterable
 
 from app.mcp.derive import (
     SCREENER_COLUMNS,
+    aggregate_candles,
     filter_rows,
     screener_columns,
     sort_rows,
@@ -347,22 +348,29 @@ async def get_technicals_rating(symbol: str, interval: str = "1D") -> Outcome:
     ctx = REGISTRY.context
     resolved = ctx.resolve(symbol)
     interval_key = str(interval or "1D").lower()
-    tf = {
-        "1m": "1m",
-        "5m": "5m",
-        "15m": "15m",
-        "30m": "30m",
-        "1h": "1h",
-        "1d": "1d",
-    }.get(interval_key)
+    # TradingView accepts 4h/1W/1M here. Aggregate them from the base series the
+    # same way ``get_ohlcv`` does, with enough history for the 200-period averages.
+    tf, aggregation, lookback_days = {
+        "1m": ("1m", None, 7),
+        "5m": ("5m", None, 60),
+        "15m": ("15m", None, 60),
+        "30m": ("30m", None, 60),
+        "1h": ("1h", None, 90),
+        "4h": ("1h", "4h", 180),
+        "1d": ("1d", None, 420),
+        "1w": ("1d", "1W", 2_000),
+        "m": ("1d", "M", 8_000),
+        "1mo": ("1d", "M", 8_000),
+        "month": ("1d", "M", 8_000),
+    }.get(interval_key, (None, None, 0))
     if tf is None:
         raise ToolFailure(
             "invalid_argument",
             f"unknown interval {interval!r}",
-            hint="Use one of 1m, 5m, 15m, 30m, 1h, 1D.",
+            hint="Use one of 1m, 5m, 15m, 30m, 1h, 4h, 1D, 1W, M.",
         )
     end = datetime.now(timezone.utc)
-    start = end - timedelta(days=420 if tf == "1d" else 60)
+    start = end - timedelta(days=lookback_days)
     payload = await ctx.client.get(
         "/history",
         symbol=resolved.symbol,
@@ -372,6 +380,8 @@ async def get_technicals_rating(symbol: str, interval: str = "1D") -> Outcome:
         adjusted="true",
     )
     candles = payload.get("candles") or []
+    if aggregation:
+        candles = aggregate_candles(candles, aggregation)
     if not candles:
         raise ToolFailure(
             "no_data",
@@ -388,6 +398,11 @@ async def get_technicals_rating(symbol: str, interval: str = "1D") -> Outcome:
         "as_of": payload.get("end"),
         "data_notice": DATA_NOTICE,
     }
+    coverage = rating["coverage"]
+    if not coverage["complete"]:
+        structured["coverage_note"] = (
+            "Use a longer interval or a symbol with a longer record for full coverage."
+        )
     lines = [
         header(
             f"{resolved.symbol} technicals · {interval}",
@@ -404,8 +419,11 @@ async def get_technicals_rating(symbol: str, interval: str = "1D") -> Outcome:
             ],
             max_rows=30,
         ),
-        f"\n_{rating['note']}_",
     ]
+    notes = [rating["note"]]
+    if structured.get("coverage_note"):
+        notes.append(structured["coverage_note"])
+    lines.append(f"\n_{' '.join(notes)}_")
     return Outcome(structured, "\n".join(lines))
 
 
