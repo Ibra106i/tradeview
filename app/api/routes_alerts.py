@@ -11,33 +11,64 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.models import utc_now, validate_symbol
-from app.services.alerts import CONDITIONS, parse_expiration
+from app.models import Timeframe, utc_now, validate_symbol
+from app.services.alerts import (
+    CONDITIONS,
+    completed_bars,
+    expression_lookback,
+    parse_expiration,
+)
+from app.services.expr import ExprError, evaluate_condition, validate_expression
 from app.storage.alerts import AlertNotFound
 
 router = APIRouter(tags=["alerts"])
 
 Condition = Literal["cross", "cross_up", "cross_down", "greater", "less"]
 Resolution = Literal["1m", "5m", "15m", "30m", "1h", "1d"]
+Kind = Literal["price", "drawing", "indicator", "expression"]
 DELIVERY = "in_app"
 
 
 class AlertCreate(BaseModel):
     symbol: str = Field(min_length=1, max_length=32)
-    price: float = Field(gt=0)
+    # A price (or drawn) level needs `price`; an indicator alert carries its
+    # condition in `expression`, which the server evaluates.
+    price: float | None = Field(default=None, gt=0)
     condition: Condition = "cross"
+    kind: Kind = "price"
+    expression: str | None = Field(default=None, max_length=400)
+    cooldown_seconds: int = Field(default=0, ge=0, le=86_400)
     name: str | None = Field(default=None, max_length=120)
     message: str | None = Field(default=None, max_length=500)
     resolution: Resolution = "1m"
     expiration: str | None = Field(default=None, max_length=40)
-    auto_deactivate: bool = True
+    auto_deactivate: bool | None = None
 
     @field_validator("symbol")
     @classmethod
     def _symbol(cls, value: str) -> str:
         return validate_symbol(value)
+
+    @model_validator(mode="after")
+    def _shape(self) -> "AlertCreate":
+        expression_kind = self.kind in ("indicator", "expression")
+        if expression_kind:
+            raw = (self.expression or "").strip()
+            if not raw:
+                raise ValueError("expression is required for indicator alerts")
+            try:
+                validate_expression(raw)
+            except ExprError as exc:
+                raise ValueError(str(exc)) from exc
+            self.expression = raw
+        elif self.price is None:
+            raise ValueError("price is required for price and drawing alerts")
+        if self.auto_deactivate is None:
+            # A level is a one-shot event; an indicator condition keeps watching.
+            self.auto_deactivate = not expression_kind
+        return self
 
 
 class AlertUpdate(BaseModel):
@@ -46,6 +77,19 @@ class AlertUpdate(BaseModel):
     expiration: str | None = Field(default=None, max_length=40)
     resolution: Resolution | None = None
     auto_deactivate: bool | None = None
+    expression: str | None = Field(default=None, max_length=400)
+    cooldown_seconds: int | None = Field(default=None, ge=0, le=86_400)
+
+
+class AlertPreview(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32)
+    expression: str = Field(min_length=1, max_length=400)
+    resolution: Resolution = "1m"
+
+    @field_validator("symbol")
+    @classmethod
+    def _symbol(cls, value: str) -> str:
+        return validate_symbol(value)
 
 
 class AlertIds(BaseModel):
@@ -128,6 +172,14 @@ async def update_alert(
                 status_code=400,
                 detail={"code": "invalid_argument", "message": str(exc)},
             ) from exc
+    if changes.get("expression"):
+        try:
+            validate_expression(str(changes["expression"]))
+        except ExprError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_expression", "message": str(exc)},
+            ) from exc
     try:
         return {**store.update(alert_id, changes), "delivery": DELIVERY}
     except AlertNotFound as exc:
@@ -162,6 +214,75 @@ async def restart_alerts(payload: AlertIds, request: Request) -> dict[str, Any]:
         "alert_ids": payload.alert_ids,
         "active": True,
         "alerts": store.list(ids=payload.alert_ids),
+    }
+
+
+@router.post("/alerts/preview")
+async def preview_alert(payload: AlertPreview, request: Request) -> dict[str, Any]:
+    """Evaluate an expression against current history without saving it.
+
+    The manager UI calls this to show the latest value and whether the
+    condition is true right now, so a typo is caught before the alert exists.
+    """
+    try:
+        validate_expression(payload.expression)
+    except ExprError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_expression", "message": str(exc)},
+        ) from exc
+
+    history = getattr(request.app.state, "history_service", None)
+    if history is None:  # pragma: no cover - always wired by create_app
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "unavailable", "message": "history service is not running"},
+        )
+    timeframe = Timeframe(payload.resolution)
+    now = utc_now()
+    result = await history.get_history(
+        payload.symbol,
+        timeframe,
+        now - expression_lookback(timeframe),
+        now,
+        adjusted=True,
+    )
+    bars = completed_bars(result.candles, timeframe, now)
+    if not bars:
+        return {
+            "valid": True,
+            "symbol": payload.symbol,
+            "expression": payload.expression,
+            "resolution": payload.resolution,
+            "fires": False,
+            "latest": None,
+            "previous": None,
+            "value": None,
+            "close": None,
+            "bar_at": None,
+            "bars": 0,
+            "as_of": now.isoformat(),
+        }
+    try:
+        outcome = evaluate_condition(payload.expression, bars)
+    except ExprError as exc:  # pragma: no cover - validated above
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_expression", "message": str(exc)},
+        ) from exc
+    return {
+        "valid": True,
+        "symbol": payload.symbol,
+        "expression": payload.expression,
+        "resolution": payload.resolution,
+        "fires": outcome.fires,
+        "latest": outcome.latest,
+        "previous": outcome.previous,
+        "value": outcome.value,
+        "close": outcome.close,
+        "bar_at": outcome.bar_ts.isoformat() if outcome.bar_ts else None,
+        "bars": outcome.bars,
+        "as_of": now.isoformat(),
     }
 
 

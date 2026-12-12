@@ -15,7 +15,7 @@ router = APIRouter(tags=["symbols"])
 async def list_symbols(
     request: Request,
     type: str | None = Query(None, description="stock or etf"),
-    market: str | None = Query(None, description="US, DE or L (full exchange listing)"),
+    market: str | None = Query(None, description="US, DE, L, HK, KA or TW (full exchange listing)"),
     q: str = Query("", max_length=64, description="Filter symbol or name"),
     limit: int = Query(1000, ge=1, le=10000),
     offset: int = Query(0, ge=0),

@@ -411,6 +411,7 @@ class PaperService:
         take_profit = payload.get("take_profit")
         stop_loss = payload.get("stop_loss")
         client_order_id = payload.get("client_order_id")
+        replay_price = payload.get("replay_price")
 
         if client_order_id:
             existing = self.store.get_order_by_client_id(client_order_id)
@@ -449,14 +450,29 @@ class PaperService:
             raise PaperError("take_profit must be positive")
         if stop_loss is not None and stop_loss <= 0:
             raise PaperError("stop_loss must be positive")
+        if replay_price is not None:
+            if not math.isfinite(replay_price) or replay_price <= 0:
+                raise PaperError("replay_price must be positive")
+            if order_type != "market":
+                raise PaperError("replay orders must be market orders")
+            if take_profit or stop_loss:
+                raise PaperError(
+                    "brackets are not supported in replay: exits would be judged "
+                    "against the live quote, not the replay bar"
+                )
 
-        quotes, errors = await self._quotes_for([symbol])
-        quote = quotes.get(symbol)
-        if quote is None:
-            reason = errors.get(symbol) or "no provider could serve a quote"
-            raise QuoteUnavailable(f"{symbol}: {reason}")
+        if replay_price is not None:
+            # Replay never consults the live quote: the whole point is that the
+            # fill happens at the price on the chart at the cursor.
+            price = float(replay_price)
+        else:
+            quotes, errors = await self._quotes_for([symbol])
+            quote = quotes.get(symbol)
+            if quote is None:
+                reason = errors.get(symbol) or "no provider could serve a quote"
+                raise QuoteUnavailable(f"{symbol}: {reason}")
+            price = float(quote.price)
 
-        price = float(quote.price)
         reference = float(limit_price or stop_price or price)
         if take_profit is not None and take_profit <= reference:
             raise PaperError(
@@ -498,7 +514,7 @@ class PaperService:
 
         session_date = _session_date(info, now)
         expires_at = None
-        if tif == "day":
+        if tif == "day" and replay_price is None:
             closing = _venue_close_after(info, now)
             expires_at = closing.isoformat() if closing else None
 
@@ -522,6 +538,22 @@ class PaperService:
             },
             now=now,
         )
+        if replay_price is not None:
+            # Fill outside the session gate: a replay can be walked through a
+            # weekend or the middle of the night, and the price is historical.
+            self.store.fill_order(
+                order["id"],
+                symbol=symbol,
+                side=side,
+                qty=float(qty),
+                price=_round(float(replay_price), 6),
+                fees=0.0,
+                quote_source="replay",
+                slippage_bps=0.0,
+                now=now,
+            )
+            return self.store.get_order(order["id"])
+
         await self.reconcile()
         filled = self.store.get_order(order["id"])
         self._place_brackets(filled, self._now())

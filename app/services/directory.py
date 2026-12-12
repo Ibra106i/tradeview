@@ -7,6 +7,9 @@ full exchange listings built by ``scripts/build_directory.py``:
     app/data/directory/us.json   7,373 US exchange listings (no OTC)
     app/data/directory/de.json   2,384 Xetra listings
     app/data/directory/l.json    3,429 LSE listings
+    app/data/directory/hk.json   HKEX listings
+    app/data/directory/ka.json   PSX listings (via the PSX data portal)
+    app/data/directory/tw.json   TWSE listings
 
 Rows use the same shape as the universe, so ``/symbols``, ``/symbols/{symbol}``
 and search all read one type. The curated universe is merged into the US list:
@@ -29,12 +32,15 @@ log = logging.getLogger(__name__)
 DIRECTORY_DIR = Path(__file__).resolve().parents[1] / "data" / "directory"
 
 # Display order of the venue tabs. Only venues the app can quote and chart.
-MARKET_ORDER = ("US", "DE", "L")
+MARKET_ORDER = ("US", "DE", "L", "HK", "KA", "TW")
 
 MARKET_LABELS = {
     "US": "United States",
     "DE": "Germany (Xetra)",
     "L": "United Kingdom (LSE)",
+    "HK": "Hong Kong (HKEX)",
+    "KA": "Pakistan (PSX)",
+    "TW": "Taiwan (TWSE)",
 }
 
 
@@ -141,6 +147,10 @@ class Directory:
         seen = {row.symbol for row in rows}
         known = {row.symbol: index for index, row in enumerate(rows)}
         for info in self.universe.all():
+            # The curated list also carries a few non-US symbols used by the
+            # watchlist; they belong to their own venue, not the US directory.
+            if info.market != "US":
+                continue
             index = known.get(info.symbol)
             if index is not None:
                 rows[index] = replace(

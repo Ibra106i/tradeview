@@ -36,6 +36,9 @@ def directory(tmp_path):
     root = tmp_path / "directory"
     _write(root, "de", [_row("SIE.DE", "Siemens AG", 120_000, currency="EUR")], "Germany")
     _write(root, "l", [_row("AZN.L", "AstraZeneca PLC", 220_000, currency="GBp")], "UK")
+    _write(root, "hk", [_row("0700.HK", "Tencent Holdings", 300_000, currency="HKD")], "Hong Kong")
+    _write(root, "ka", [_row("OGDC.KA", "Oil & Gas Development", 0, currency="PKR")], "Pakistan")
+    _write(root, "tw", [_row("2330.TW", "TSMC", 500_000, currency="TWD")], "Taiwan")
     _write(
         root,
         "us",
@@ -72,6 +75,17 @@ def directory(tmp_path):
                         "market_cap": 1_000,
                         "currency": "USD",
                     },
+                    {
+                        "symbol": "OGDC.KA",
+                        "name": "Oil & Gas Development Company",
+                        "type": "stock",
+                        "exchange": "PSX",
+                        "sector": "Energy",
+                        "industry": "Oil & Gas",
+                        "category": None,
+                        "market_cap": None,
+                        "currency": "PKR",
+                    },
                 ]
             }
         )
@@ -81,9 +95,10 @@ def directory(tmp_path):
 
 def test_market_order_and_counts(directory):
     markets = directory.markets()
-    assert [m["market"] for m in markets] == ["US", "DE", "L"]
-    assert [m["count"] for m in markets] == [3, 1, 1]
+    assert [m["market"] for m in markets] == ["US", "DE", "L", "HK", "KA", "TW"]
+    assert [m["count"] for m in markets] == [3, 1, 1, 1, 1, 1]
     assert markets[1]["label"] == "Germany"
+    assert markets[4]["label"] == "Pakistan"
 
 
 def test_universe_rows_are_merged_into_us(directory):
@@ -96,6 +111,9 @@ def test_universe_rows_are_merged_into_us(directory):
     assert aapl.sector == "Technology"
     assert aapl.industry == "Consumer Electronics"
     assert directory.get("VTI").type == "etf"
+    # The curated list carries foreign watchlist names; they must not leak into US.
+    assert "OGDC.KA" not in [row.symbol for row in rows]
+    assert directory.get("OGDC.KA").market == "KA"
 
 
 def test_list_filters_and_pages(directory):
@@ -113,6 +131,8 @@ def test_search_spans_every_venue(directory):
     assert [row.symbol for row in hits] == ["AZN.L"]
     assert directory.get("AZN.L").market == "L"
     assert [row.symbol for row in directory.search("apple", limit=5)][0] == "AAPL"
+    assert [row.symbol for row in directory.search("tencent", limit=5)] == ["0700.HK"]
+    assert directory.get("0700.HK").market == "HK"
 
 
 @pytest.mark.parametrize(
@@ -139,15 +159,23 @@ def test_venue_for_symbol_rejects_foreign_suffixes(symbol):
 
 
 def test_installed_directory_loads_shipped_markets():
-    """Guard the build artefact: the shipped files must parse into three markets."""
+    """Guard the build artefact: the shipped files must parse into six markets."""
     directory = Directory(universe=Universe())
     markets = {m["market"]: m for m in directory.markets()}
-    assert set(markets) == {"US", "DE", "L"}
+    assert set(markets) == {"US", "DE", "L", "HK", "KA", "TW"}
     assert markets["US"]["count"] >= 7_000
     assert markets["DE"]["count"] >= 2_000
     assert markets["L"]["count"] >= 3_000
+    assert markets["HK"]["count"] >= 8_000
+    assert markets["KA"]["count"] >= 700
+    assert markets["TW"]["count"] >= 10_000
     assert directory.get("SIE.DE") is not None
     assert directory.get("AZN.L").currency == "GBp"
+    assert directory.get("0700.HK").market == "HK"
+    assert directory.get("OGDC.KA").currency == "PKR"
+    assert directory.get("2330.TW").market == "TW"
+    # PSX rights and term-finance certificates are filtered out of the build.
+    assert directory.get("786R.KA") is None
     assert sys.version_info >= (3, 12)
 
 

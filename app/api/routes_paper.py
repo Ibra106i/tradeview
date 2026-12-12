@@ -49,6 +49,9 @@ class OrderIn(BaseModel):
     take_profit: float | None = Field(default=None, gt=0)
     stop_loss: float | None = Field(default=None, gt=0)
     client_order_id: str | None = Field(default=None, min_length=8, max_length=64)
+    # Replay: fill at the historical bar the user was looking at instead of the
+    # live delayed quote. Fills are labelled `replay` so the ledger stays honest.
+    replay_price: float | None = Field(default=None, gt=0)
 
 
 def _error(exc: Exception, code: str, status_code: int) -> HTTPException:

@@ -16,16 +16,29 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from app.models import utc_now
+from app.models import Timeframe, utc_now
+from app.services.expr import ExprError, evaluate_condition
 from app.services.quotes import QuoteService
 from app.storage.alerts import AlertStore
 
 log = logging.getLogger(__name__)
 
 CONDITIONS = ("cross", "cross_up", "cross_down", "greater", "less")
+EXPRESSION_KINDS = ("indicator", "expression")
+
+# How much history an expression alert may pull. Bounded so one 1m alert does
+# not ask the provider for a month of bars; the cache makes repeats cheap.
+_EXPR_SPANS: dict[Timeframe, timedelta] = {
+    Timeframe.M1: timedelta(days=5),
+    Timeframe.M5: timedelta(days=20),
+    Timeframe.M15: timedelta(days=30),
+    Timeframe.M30: timedelta(days=45),
+    Timeframe.H1: timedelta(days=90),
+    Timeframe.D1: timedelta(days=420),
+}
 
 
 def parse_expiration(value: str | None) -> str | None:
@@ -96,12 +109,19 @@ class AlertService:
         store: AlertStore,
         quotes: QuoteService,
         *,
+        history: Any | None = None,
         clock: Callable[[], datetime] = utc_now,
+        recheck_seconds: float = 0.0,
     ):
         self.store = store
         self.quotes = quotes
+        self.history = history
         self._clock = clock
         self._lock = asyncio.Lock()
+        # Expression alerts are bar-driven; this stops a 15 s poll from reading
+        # parquet once per poll per symbol. The app sets it to ~60 s.
+        self._recheck_seconds = max(0.0, float(recheck_seconds))
+        self._scan_at: dict[tuple[str, str], datetime] = {}
 
     async def evaluate(self) -> list[dict[str, Any]]:
         """Check every active alert once and return the events that fired."""
@@ -123,50 +143,160 @@ class AlertService:
             if not live:
                 return []
 
-            symbols = list(dict.fromkeys(alert["symbol"] for alert in live))
-            try:
-                quotes, _errors, _as_of = await self.quotes.get_quotes(symbols)
-            except Exception as exc:  # noqa: BLE001 - keep the loop alive
-                log.warning("alert evaluation could not fetch quotes: %s", exc)
-                return []
-
-            fired: list[dict[str, Any]] = []
-            for alert in live:
-                quote = quotes.get(alert["symbol"])
-                if quote is None or quote.price is None:
-                    continue
-                price = float(quote.price)
-                previous = alert.get("last_price")
-                previous = None if previous is None else float(previous)
-                alert_id = int(alert["id"])
-                if should_fire(
-                    str(alert["condition"]), float(alert["price"]), previous, price
-                ):
-                    updated = self.store.record_fire(
-                        alert_id,
-                        price,
-                        deactivate=bool(alert.get("auto_deactivate")),
-                    )
-                    fired.append(
-                        {
-                            "alert_id": alert_id,
-                            "symbol": alert["symbol"],
-                            "condition": alert["condition"],
-                            "threshold": float(alert["price"]),
-                            "price": price,
-                            "fired_at": updated.get("fired_at"),
-                            "name": alert.get("name"),
-                            "message": alert.get("message"),
-                            "delivered": False,
-                            "auto_deactivated": bool(updated.get("auto_deactivate"))
-                            and not bool(updated.get("active")),
-                        }
-                    )
-                else:
-                    self.store.set_last_price(alert_id, price)
+            price_alerts = [a for a in live if _is_price_alert(a)]
+            expression_alerts = [a for a in live if not _is_price_alert(a)]
+            fired = await self._evaluate_prices(price_alerts)
+            fired.extend(await self._evaluate_expressions(expression_alerts, now))
             if fired:
-                log.info("alerts fired: %s", ", ".join(str(item["alert_id"]) for item in fired))
+                log.info(
+                    "alerts fired: %s", ", ".join(str(item["alert_id"]) for item in fired)
+                )
             return fired
+
+    async def _evaluate_prices(self, alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not alerts:
+            return []
+        symbols = list(dict.fromkeys(alert["symbol"] for alert in alerts))
+        try:
+            quotes, _errors, _as_of = await self.quotes.get_quotes(symbols)
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            log.warning("alert evaluation could not fetch quotes: %s", exc)
+            return []
+
+        fired: list[dict[str, Any]] = []
+        for alert in alerts:
+            quote = quotes.get(alert["symbol"])
+            if quote is None or quote.price is None:
+                continue
+            price = float(quote.price)
+            previous = alert.get("last_price")
+            previous = None if previous is None else float(previous)
+            alert_id = int(alert["id"])
+            if should_fire(
+                str(alert["condition"]), float(alert["price"]), previous, price
+            ):
+                updated = self.store.record_fire(
+                    alert_id,
+                    price,
+                    deactivate=bool(alert.get("auto_deactivate")),
+                )
+                fired.append(
+                    {
+                        "alert_id": alert_id,
+                        "symbol": alert["symbol"],
+                        "kind": alert.get("kind") or "price",
+                        "condition": alert["condition"],
+                        "expression": alert.get("expression"),
+                        "threshold": float(alert["price"]),
+                        "price": price,
+                        "fired_at": updated.get("fired_at"),
+                        "name": alert.get("name"),
+                        "message": alert.get("message"),
+                        "delivered": False,
+                        "auto_deactivated": bool(updated.get("auto_deactivate"))
+                        and not bool(updated.get("active")),
+                    }
+                )
+            else:
+                self.store.set_last_price(alert_id, price)
+        return fired
+
+    async def _evaluate_expressions(
+        self, alerts: list[dict[str, Any]], now: datetime
+    ) -> list[dict[str, Any]]:
+        if not alerts or self.history is None:
+            return []
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for alert in alerts:
+            if not alert.get("expression"):
+                continue
+            key = (str(alert["symbol"]), str(alert.get("resolution") or "1m"))
+            groups.setdefault(key, []).append(alert)
+
+        fired: list[dict[str, Any]] = []
+        for (symbol, resolution), group in groups.items():
+            if self._throttled(symbol, resolution, now, group):
+                continue
+            self._scan_at[(symbol, resolution)] = now
+            try:
+                timeframe = Timeframe(resolution)
+            except ValueError:
+                log.warning("alert %s has unknown resolution %r", group[0]["id"], resolution)
+                continue
+            try:
+                candles = await self._candles(symbol, timeframe, now)
+            except Exception as exc:  # noqa: BLE001 - a fetch failure is one pass
+                log.warning("alert history for %s %s failed: %s", symbol, resolution, exc)
+                continue
+            if not candles:
+                continue
+            for alert in group:
+                try:
+                    result = evaluate_condition(str(alert["expression"]), candles)
+                except ExprError as exc:
+                    log.warning(
+                        "alert %s has an invalid expression: %s", alert["id"], exc
+                    )
+                    continue
+                bar_key = result.bar_ts.isoformat() if result.bar_ts else None
+                if bar_key and alert.get("last_bar_at") and bar_key <= alert["last_bar_at"]:
+                    continue  # this bar was already judged
+                alert_id = int(alert["id"])
+                if bar_key:
+                    self.store.set_last_bar(alert_id, bar_key)
+                if not result.fires:
+                    continue
+                if _cooldown_remaining(alert, now) > 0:
+                    continue
+                price = float(result.close or 0.0)
+                updated = self.store.record_fire(
+                    alert_id,
+                    price,
+                    deactivate=bool(alert.get("auto_deactivate")),
+                )
+                fired.append(
+                    {
+                        "alert_id": alert_id,
+                        "symbol": alert["symbol"],
+                        "kind": alert.get("kind") or "expression",
+                        "condition": "expression",
+                        "expression": alert["expression"],
+                        "threshold": None,
+                        "value": result.value,
+                        "price": price,
+                        "fired_at": updated.get("fired_at"),
+                        "bar_at": bar_key,
+                        "name": alert.get("name"),
+                        "message": alert.get("message"),
+                        "delivered": False,
+                        "auto_deactivated": bool(updated.get("auto_deactivate"))
+                        and not bool(updated.get("active")),
+                    }
+                )
+        return fired
+
+    def _throttled(
+        self, symbol: str, resolution: str, now: datetime, group: list[dict[str, Any]]
+    ) -> bool:
+        if self._recheck_seconds <= 0:
+            return False
+        # An alert that has never been judged is evaluated immediately: a new
+        # alert should not wait a whole minute for its first answer.
+        if any(not alert.get("last_bar_at") for alert in group):
+            return False
+        last = self._scan_at.get((symbol, resolution))
+        if last is None:
+            return False
+        return (now - last).total_seconds() < self._recheck_seconds
+
+    async def _candles(
+        self, symbol: str, timeframe: Timeframe, now: datetime
+    ) -> list[Any]:
+        span = _EXPR_SPANS.get(timeframe, timedelta(days=30))
+        result = await self.history.get_history(
+            symbol, timeframe, now - span, now, adjusted=True
+        )
+        return completed_bars(result.candles, timeframe, now)
 
 
 async def alert_loop(service: AlertService, interval_seconds: float) -> None:
@@ -182,10 +312,51 @@ async def alert_loop(service: AlertService, interval_seconds: float) -> None:
         await asyncio.sleep(interval)
 
 
+def _is_price_alert(alert: dict[str, Any]) -> bool:
+    kind = alert.get("kind") or "price"
+    return kind not in EXPRESSION_KINDS and bool(alert.get("price"))
+
+
+def completed_bars(candles: list[Any], timeframe: Timeframe, now: datetime) -> list[Any]:
+    """Drop the bar that is still forming.
+
+    Intraday bars close after their duration. A daily bar is only treated as
+    closed once the UTC date has rolled over, so the alert never judges a
+    session that is still trading (the data feed is delayed but not frozen).
+    """
+    if not timeframe.is_intraday:
+        return [candle for candle in candles if candle.ts.date() < now.date()]
+    return [candle for candle in candles if candle.ts + timeframe.duration <= now]
+
+
+def _cooldown_remaining(alert: dict[str, Any], now: datetime) -> float:
+    cooldown = int(alert.get("cooldown_seconds") or 0)
+    if cooldown <= 0:
+        return 0.0
+    raw = alert.get("last_fired_at")
+    if not raw:
+        return 0.0
+    try:
+        when = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return cooldown - (now - when).total_seconds()
+
+
+def expression_lookback(timeframe: Timeframe) -> timedelta:
+    """Bounded history window for one expression alert."""
+    return _EXPR_SPANS.get(timeframe, timedelta(days=30))
+
+
 __all__ = [
     "CONDITIONS",
+    "EXPRESSION_KINDS",
     "AlertService",
     "alert_loop",
+    "completed_bars",
+    "expression_lookback",
     "parse_expiration",
     "should_fire",
 ]

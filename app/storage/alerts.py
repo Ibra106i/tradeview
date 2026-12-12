@@ -25,7 +25,12 @@ CREATE TABLE IF NOT EXISTS alerts (
     created_at      TEXT NOT NULL,
     fired_at        TEXT,
     fire_count      INTEGER NOT NULL DEFAULT 0,
-    last_price      REAL
+    last_price      REAL,
+    kind            TEXT NOT NULL DEFAULT 'price',
+    expression      TEXT,
+    cooldown_seconds INTEGER NOT NULL DEFAULT 0,
+    last_fired_at   TEXT,
+    last_bar_at     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS alert_events (
@@ -67,6 +72,24 @@ class AlertStore:
     def init_schema(self) -> None:
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            self._migrate(connection)
+
+    @staticmethod
+    def _migrate(connection: sqlite3.Connection) -> None:
+        """Add Phase 6 columns to databases created by earlier versions."""
+        columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(alerts)")
+        }
+        additions = {
+            "kind": "TEXT NOT NULL DEFAULT 'price'",
+            "expression": "TEXT",
+            "cooldown_seconds": "INTEGER NOT NULL DEFAULT 0",
+            "last_fired_at": "TEXT",
+            "last_bar_at": "TEXT",
+        }
+        for name, ddl in additions.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE alerts ADD COLUMN {name} {ddl}")
 
     # ------------------------------------------------------------------- writes
     def create(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -76,12 +99,13 @@ class AlertStore:
                 """
                 INSERT INTO alerts
                     (symbol, price, condition, resolution, name, message, active,
-                     auto_deactivate, expires_at, created_at, last_price)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL)
+                     auto_deactivate, expires_at, created_at, last_price, kind,
+                     expression, cooldown_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?)
                 """,
                 (
                     payload["symbol"],
-                    float(payload["price"]),
+                    float(payload.get("price") or 0.0),
                     payload["condition"],
                     payload.get("resolution") or "1m",
                     payload.get("name"),
@@ -89,6 +113,9 @@ class AlertStore:
                     1 if payload.get("auto_deactivate", True) else 0,
                     payload.get("expires_at"),
                     now.isoformat(),
+                    payload.get("kind") or "price",
+                    payload.get("expression"),
+                    max(0, int(payload.get("cooldown_seconds") or 0)),
                 ),
             )
             alert_id = int(cursor.lastrowid or 0)
@@ -97,9 +124,11 @@ class AlertStore:
     def update(self, alert_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         current = self.get(alert_id)
         fields: dict[str, Any] = {}
-        for key in ("name", "message", "resolution", "expires_at"):
+        for key in ("name", "message", "resolution", "expires_at", "expression"):
             if key in payload:
                 fields[key] = payload[key]
+        if "cooldown_seconds" in payload:
+            fields["cooldown_seconds"] = max(0, int(payload["cooldown_seconds"] or 0))
         if "auto_deactivate" in payload:
             fields["auto_deactivate"] = 1 if payload["auto_deactivate"] else 0
         if not fields:
@@ -141,10 +170,11 @@ class AlertStore:
             connection.execute(
                 """
                 UPDATE alerts SET fire_count = fire_count + 1, fired_at = ?,
-                    last_price = ?, active = CASE WHEN ? THEN 0 ELSE active END
+                    last_fired_at = ?, last_price = ?,
+                    active = CASE WHEN ? THEN 0 ELSE active END
                 WHERE id = ?
                 """,
-                (now.isoformat(), float(price), 1 if deactivate else 0, alert_id),
+                (now.isoformat(), now.isoformat(), float(price), 1 if deactivate else 0, alert_id),
             )
             connection.execute(
                 "INSERT INTO alert_events (alert_id, fired_at, price, delivered) VALUES (?, ?, ?, 0)",
@@ -157,6 +187,13 @@ class AlertStore:
             connection.execute(
                 "UPDATE alerts SET last_price = ? WHERE id = ?",
                 (float(price), alert_id),
+            )
+
+    def set_last_bar(self, alert_id: int, bar_at: str | None) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE alerts SET last_bar_at = ? WHERE id = ?",
+                (bar_at, alert_id),
             )
 
     # -------------------------------------------------------------------- reads
@@ -215,7 +252,8 @@ class AlertStore:
             rows = connection.execute(
                 f"""
                 SELECT e.id, e.alert_id, e.fired_at, e.price, e.delivered,
-                       a.symbol, a.condition, a.name, a.message, a.price AS threshold
+                       a.symbol, a.condition, a.name, a.message, a.price AS threshold,
+                       a.kind, a.expression
                 FROM alert_events e JOIN alerts a ON a.id = e.alert_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY e.fired_at DESC, e.id DESC LIMIT ?
@@ -226,6 +264,8 @@ class AlertStore:
         for row in rows:
             event = dict(row)
             event["delivered"] = bool(event["delivered"])
+            if event.get("kind") in ("indicator", "expression"):
+                event["threshold"] = None
             events.append(event)
         return events
 
@@ -235,6 +275,11 @@ def _alert(row: sqlite3.Row) -> dict[str, Any]:
     data["active"] = bool(data["active"])
     data["auto_deactivate"] = bool(data["auto_deactivate"])
     data["delivered"] = False
+    data.setdefault("kind", "price")
+    data["cooldown_seconds"] = int(data.get("cooldown_seconds") or 0)
+    if data["kind"] in ("indicator", "expression"):
+        # There is no single threshold price: the condition lives in `expression`.
+        data["price"] = None
     return data
 
 

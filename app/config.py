@@ -52,6 +52,9 @@ class Settings(BaseSettings):
 
     # Server-side alert evaluator. Zero active alerts means no upstream calls.
     alert_poll_seconds: float = 15.0
+    # Minimum seconds between history reads for indicator alerts, per symbol
+    # and timeframe. Bars are the unit of truth, not the poll.
+    alert_expr_recheck_seconds: float = 60.0
 
     @field_validator("data_dir")
     @classmethod

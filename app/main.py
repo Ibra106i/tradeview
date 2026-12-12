@@ -19,12 +19,14 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import (
     routes_alerts,
+    routes_backtest,
     routes_health,
     routes_history,
     routes_market,
     routes_news,
     routes_paper,
     routes_quote,
+    routes_screen,
     routes_symbols,
     routes_watchlist,
 )
@@ -119,7 +121,12 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         stale_seconds=settings.quote_stale_seconds,
     )
     paper = PaperService(paper_store, quotes)
-    alerts = AlertService(alert_store, quotes)
+    alerts = AlertService(
+        alert_store,
+        quotes,
+        history=history,
+        recheck_seconds=settings.alert_expr_recheck_seconds,
+    )
     meta = MarketMetaService(universe, directory=directory)
 
     for name, provider in providers.items():
@@ -184,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = runtime.db
     app.state.registry = runtime.registry
     app.state.history_service = runtime.history
+    app.state.history = runtime.history
     app.state.quote_service = runtime.quotes
     app.state.paper_service = runtime.paper
     app.state.alert_store = runtime.alert_store
@@ -201,6 +209,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_watchlist.router)
     app.include_router(routes_paper.router)
     app.include_router(routes_alerts.router)
+    app.include_router(routes_backtest.router)
+    app.include_router(routes_screen.router)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

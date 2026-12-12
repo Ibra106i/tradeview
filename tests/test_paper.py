@@ -567,3 +567,65 @@ async def test_close_position_without_position_raises(account):
     service, _ = account
     with pytest.raises(PaperError):
         await service.close_position("AAPL")
+
+# ------------------------------------------------------------------- replay fills
+async def test_replay_fill_uses_the_cursor_price_not_the_quote(account):
+    service, _ = account
+    # The live quote is 100; the user is replaying a bar that closed at 80.
+    order = await buy(service, qty=10, replay_price=80.0, client_order_id="replay-buy-1")
+    assert order["status"] == "filled"
+    assert order["avg_fill_price"] == pytest.approx(80.0, rel=1e-9)
+    fills = service.fills()
+    assert fills[0]["quote_source"] == "replay"
+    assert fills[0]["price"] == pytest.approx(80.0, rel=1e-9)
+
+
+async def test_replay_fill_ignores_the_session_gate(tmp_path):
+    # 03:00 UTC: the US session is closed, so a live market order would sit
+    # working. A replay fill is historical and must fill anyway.
+    closed = datetime(2026, 6, 10, 3, 0, tzinfo=timezone.utc)
+    service, _ = make_service(tmp_path, {"AAPL": 100.0}, now=closed)
+    service.create_account(10_000)
+    order = await buy(service, qty=1, replay_price=95.0)
+    assert order["status"] == "filled"
+    assert order["avg_fill_price"] == pytest.approx(95.0, rel=1e-9)
+
+
+async def test_replay_fill_skips_the_live_quote_entirely(tmp_path):
+    # No quote is available at all: a replay fill still has a price.
+    service, _ = make_service(tmp_path, {}, now=OPEN_NOW)
+    service.create_account(10_000)
+    order = await buy(service, qty=1, replay_price=50.0)
+    assert order["status"] == "filled"
+    assert order["avg_fill_price"] == pytest.approx(50.0, rel=1e-9)
+
+
+async def test_replay_rejects_limit_orders_and_brackets(account):
+    service, _ = account
+    with pytest.raises(PaperError, match="market orders"):
+        await service.submit({
+            "symbol": "AAPL", "side": "buy", "order_type": "limit",
+            "qty": 1, "limit_price": 90, "replay_price": 90,
+        })
+    with pytest.raises(PaperError, match="brackets"):
+        await buy(service, qty=1, replay_price=100, take_profit=120)
+
+
+async def test_replay_notional_uses_the_replay_price(account):
+    service, _ = account
+    order = await service.submit({
+        "symbol": "AAPL", "side": "buy", "order_type": "market",
+        "notional": 500, "replay_price": 50.0,
+    })
+    assert order["status"] == "filled"
+    assert order["filled_qty"] == pytest.approx(10.0, rel=1e-9)
+
+
+async def test_replay_sell_needs_a_position_like_any_other_sell(account):
+    service, _ = account
+    rejected = await service.submit({
+        "symbol": "AAPL", "side": "sell", "order_type": "market",
+        "qty": 1, "replay_price": 100.0,
+    })
+    assert rejected["status"] == "rejected"
+    assert rejected["reject_reason"].startswith("insufficient_position")
