@@ -243,6 +243,9 @@ routes, calendars and the breaker lifecycle (open → fallback → half-open →
 - [x] **Paper trading** — account, orders, positions, P&L and a personal
       dashboard ([plan and limits](docs/paper-trading-plan.md))
 - [ ] Rust port of the paper engine with parity fixtures
+- [ ] **MCP server** so other AI agents can read the terminal and trade the
+      simulated book, with TradingView-compatible tool names
+      ([plan](docs/mcp-server-plan.md))
 - [ ] Multi-currency paper accounting (Xetra/LSE positions)
 - [ ] Leptos/Wasm UI (deferred: the browser was never the bottleneck)
 
