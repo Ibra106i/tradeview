@@ -225,3 +225,43 @@ def test_resolved_fields_shape():
         "symbol_requested": "XETRA:SAP",
         "symbol_note": "note",
     }
+
+
+class _NullClient:
+    """ToolContext only needs a client to exist for resolution tests."""
+
+
+def test_tool_context_resolves_through_the_lazy_directory(directory, monkeypatch):
+    from app.mcp import context as context_module
+    from app.mcp.config import McpConfig
+    from app.mcp.context import ToolContext
+
+    # Production builds a ToolContext with no directory and loads one on first
+    # use. A resolver constructed before that load skips the directory entirely,
+    # losing name/currency and adding a false "not found" note, so resolve
+    # before touching ``context.directory``.
+    monkeypatch.setattr(context_module, "Directory", lambda: directory)
+    context = ToolContext(McpConfig(), _NullClient())
+    resolved = context.resolve("AAPL")
+    assert (resolved.name, resolved.currency) == ("Apple Inc.", "USD")
+    assert resolved.note is None
+    assert context.resolve("SAP.DE").currency == "EUR"
+    assert context.resolve("BBCA").note is not None
+
+
+@pytest.mark.parametrize(
+    ("requested", "currency"),
+    [
+        ("AAPL", "USD"),
+        ("SAP.DE", "EUR"),
+        ("VOD.L", "GBp"),
+        ("0700.HK", "HKD"),
+        ("OGDC.KA", "PKR"),
+        ("2330.TW", "TWD"),
+        ("HKEX:0005", "HKD"),
+        ("NYSE:SAP", "USD"),
+    ],
+)
+def test_currency_is_known_without_a_directory_row(resolver, requested, currency):
+    # A venue dictates quoted units even when the listing has no directory row.
+    assert resolver.resolve(requested).currency == currency

@@ -22,15 +22,24 @@ class ToolContext:
         self.config = config
         self.client = client
         self._directory = directory
-        self.resolver = SymbolResolver(directory)
+        self._resolver: SymbolResolver | None = None
         self.audit = AuditLog(config.audit_path)
 
     @property
     def directory(self) -> Directory:
         if self._directory is None:
             self._directory = Directory()
-            self.resolver = SymbolResolver(self._directory)
         return self._directory
+
+    @property
+    def resolver(self) -> SymbolResolver:
+        # Built lazily from ``self.directory``. It must never be constructed with
+        # ``None`` behind the resolver's back: that path skips the directory
+        # entirely, so bare tickers lose their name/currency and gain a false
+        # "not found in the local directory" note.
+        if self._resolver is None:
+            self._resolver = SymbolResolver(self.directory)
+        return self._resolver
 
     def resolve(self, symbol: str) -> ResolvedSymbol:
         return self.resolver.resolve(symbol)

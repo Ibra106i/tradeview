@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from app.mcp.client import TerminalError
 from app.services.directory import Directory
+from app.services.markets import MARKETS
 
 # TradingView exchange code -> (Yahoo suffix, internal market code).
 EXCHANGE_SUFFIX: dict[str, tuple[str, str]] = {
@@ -185,6 +186,16 @@ def _strip_known_suffix(ticker: str) -> tuple[str, str | None]:
     return ticker, None
 
 
+def market_currency(market: str) -> str | None:
+    """Quoted currency for a venue, e.g. ``GBp`` for the LSE.
+
+    Used when a listing has no directory row: the venue still dictates the units
+    prices are quoted in, and an agent pricing an order needs to know them.
+    """
+    info = MARKETS.get(market.upper())
+    return info.currency if info is not None else None
+
+
 class SymbolResolver:
     def __init__(self, directory: Directory | None = None):
         self.directory = directory
@@ -253,7 +264,7 @@ class SymbolResolver:
                 market=row.market if row else market,
                 exchange=row.exchange if row else _display_exchange(exchange_raw, market),
                 name=row.name if row else None,
-                currency=row.currency if row else None,
+                currency=row.currency if row else market_currency(market),
                 type=row.type if row else None,
             )
 
@@ -277,6 +288,7 @@ class SymbolResolver:
                 requested=requested,
                 market=suffix_market,
                 exchange=_infer_exchange(ticker),
+                currency=market_currency(suffix_market),
             )
         # Unknown bare ticker: let the quote/history provider decide. A note makes
         # the inference explicit, because we could not prove the listing.
@@ -285,6 +297,7 @@ class SymbolResolver:
             requested=requested,
             market="US",
             exchange="NASDAQ",
+            currency=market_currency("US"),
             note=(
                 "bare ticker not found in the local directory; treated as a US "
                 "listing. Use EXCHANGE:TICKER to disambiguate."
