@@ -11,13 +11,29 @@ import {
   state, set, persist, getDrawings, saveDrawings, clearAllDrawings,
   addAlert as storeAddAlert, removeAlert as storeRemoveAlert, alertsFor,
   loadAlerts, migrateLocalAlerts, clearAlerts as storeClearAlerts,
+  previewAlert as storePreviewAlert,
   cacheWatchlists, cachedWatchlists,
 } from './store.js';
 import { Chart } from './chart.js';
+import { alertCondition, alertKindLabel } from './alerts.js';
+import { STUDIES, SEPARATE_ORDER, isEnabled } from './studies/registry.js';
+import {
+  LAYOUTS, LAYOUT_LABELS, cellCount, normalizeLayout, normalizePanes, clampActive, updatePane,
+  shrinkKeepingActive,
+} from './panes.js';
+import {
+  startReplay, stopReplay, step as replayStep, seek as replaySeek, toggle as replayToggle,
+  setSpeed as replaySetSpeed, atEnd as replayAtEnd, intervalMs,
+} from './replay.js';
 import {
   toast, openModal, confirmDialog, promptDialog, openPopover, closePopover, menuHTML,
 } from './ui.js';
 import { renderMarkets, prefetchMarkets, renderScreener, renderNews, renderAlerts, renderSettings } from './pages.js';
+import { renderBacktest } from './backtest.js';
+import { drawingLabel } from './drawing-model.js';
+import {
+  createHistory, record, canUndo, canRedo, undo as undoHistory, redo as redoHistory,
+} from './drawing-history.js';
 import { renderPaper } from './paper.js';
 import {
   initTradePanel, refreshTradePanel, applyChartPosition, openTicket,
@@ -27,6 +43,8 @@ import {
 const CHART_TYPES = [
   ['candles', 'Candles'], ['hollow', 'Hollow candles'], ['bars', 'OHLC bars'],
   ['line', 'Line'], ['area', 'Area'], ['heikin', 'Heikin Ashi'],
+  ['renko', 'Renko'], ['kagi', 'Kagi'], ['linebreak', 'Line break'],
+  ['pf', 'Point & figure'], ['range', 'Range bars'],
 ];
 const DEFAULT_LISTS = [
   { name: 'Core', items: ['AAPL', 'MSFT', 'NVDA', 'SPY', 'QQQ', 'TSLA', 'AMZN', 'META'] },
@@ -38,9 +56,15 @@ const profileCache = new Map();
 const universeBy = new Map();
 let universeRows = [];
 let lastCandles = [];
-let chart = null;
-let chartAbort = null;
-let chartSeq = 0;
+let chart = null; // the active pane's Chart; toolbars and shortcuts target this
+const paneCharts = []; // Chart per cell, index-aligned with state.panes
+const paneHistory = new Map(); // per-pane undo/redo snapshots for drawings
+const paneSeq = []; // request sequence per pane, so a slow pane cannot clobber
+const paneAbort = []; // AbortController per pane
+const paneLoaded = []; // whether a pane holds bars for its current symbol/tf
+
+let replay = null; // replay clock for the active pane, or null
+let replayTimer = null; // playback interval; always cleared on pause/exit
 let quoteTimer = null;
 let statusTimer = null;
 let refreshing = false;
@@ -62,6 +86,7 @@ if (document.readyState === 'loading') {
 function init() {
   initChart();
   bindChrome();
+  bindReplayControls();
   bindChartControls();
   bindRightPanel();
   initPalette();
@@ -79,7 +104,7 @@ function init() {
     alertsReady = true;
     alertSeen = new Set(state.alerts.map(alertKey));
     showAlertsBadge();
-    openSymbol(state.symbol, { initial: true });
+    openSymbol(state.symbol, { initial: true }).then(() => loadRestoredPanes());
     // Deep links: #paper, #screener, ... survive a reload or a shared URL.
     const deep = location.hash.replace('#', '').toLowerCase();
     if (['markets', 'screener', 'news', 'alerts', 'settings', 'paper'].includes(deep)) goto(deep);
@@ -102,24 +127,393 @@ function migrateOldState() {
 
 /* ------------------------------------------------------------------- chart init */
 function initChart() {
-  const wrap = $('#chartWrap');
-  const tip = document.createElement('div');
-  tip.className = 'chart-tip';
-  tip.id = 'chartTip';
-  wrap.appendChild(tip);
-  chart = new Chart($('#chartCanvas'), wrap, $('#chartLegend'), tip, {
-    onDrawingsChange: (list) => {
-      saveDrawings(list);
+  state.layout = normalizeLayout(state.layout);
+  state.panes = normalizePanes(state.layout, state.panes, {
+    symbol: state.symbol, tf: state.tf, chartType: state.chartType,
+  });
+  state.activePane = clampActive(state.activePane, state.layout);
+  syncStateFromPane(state.activePane);
+  buildCells();
+  syncCharts();
+  paintLayout();
+  initTradePanel({ ...pageContext(), getChart: () => chart, getReplay: () => replay });
+}
+
+/* --------------------------------------------------------------- chart panes */
+
+/** The cell element for a pane index, in DOM order. */
+function paneCell(index) {
+  return document.querySelectorAll('#chartGrid .chart-cell')[index] || null;
+}
+
+function paneOverlay(index, kind) {
+  const cell = paneCell(index);
+  return cell ? cell.querySelector(`.chart-${kind}`) : null;
+}
+
+/** Build or trim the grid so it holds exactly `cellCount(layout)` cells. */
+function buildCells() {
+  const grid = $('#chartGrid');
+  const n = cellCount(state.layout);
+  const cells = [...grid.querySelectorAll('.chart-cell')];
+  for (const cell of cells.slice(n)) cell.remove();
+  for (let i = grid.querySelectorAll('.chart-cell').length; i < n; i += 1) {
+    const cell = document.createElement('div');
+    cell.className = 'chart-cell';
+    cell.innerHTML = `
+      <div class="chart-wrap">
+        <canvas tabindex="0" aria-label="Price chart ${i + 1}. Use arrow keys to pan, plus and minus to zoom."></canvas>
+        <div class="chart-legend"></div>
+        <div class="chart-loader" hidden><span class="spinner"></span><span>Loading chart…</span></div>
+        <div class="chart-empty" hidden></div>
+        <div class="chart-error" hidden></div>
+      </div>`;
+    grid.appendChild(cell);
+  }
+  [...grid.querySelectorAll('.chart-cell')].forEach((cell, i) => {
+    cell.dataset.pane = String(i);
+    if (cell.dataset.wired) return;
+    cell.dataset.wired = '1';
+    // Capture phase: activating must happen before the canvas's own pointerdown
+    // is handled, or the gesture would start on the previously active chart.
+    cell.addEventListener('pointerdown', () => activatePane(i), true);
+    cell.addEventListener('focusin', () => activatePane(i));
+  });
+}
+
+/** Create the Chart for one cell and give it that pane's settings. */
+function createChartFor(index) {
+  const cell = paneCell(index);
+  const pane = state.panes[index];
+  if (!cell || !pane) return null;
+  const canvas = cell.querySelector('canvas');
+  const wrap = cell.querySelector('.chart-wrap');
+  let tip = wrap.querySelector('.chart-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'chart-tip';
+    wrap.appendChild(tip);
+  }
+  const instance = new Chart(canvas, wrap, cell.querySelector('.chart-legend'), tip, {
+    // Save against the pane's own symbol and timeframe, not whatever is active.
+    onDrawingsChange: (list, previous) => {
+      const live = state.panes[index];
+      if (!live) return;
+      const history = historyFor(index);
+      if (previous && history) record(history, previous);
+      saveDrawings(list, live.symbol, live.tf);
+      if (index === state.activePane) syncDrawButtons();
     },
     onStatus: () => {},
+    onReplaySeek: (index) => seekReplayTo(index),
+    // A price label keeps its old meaning: offer an alert at that level.
+    onDrawingPick: (drawing) => openLevelAlert(drawing, state.panes[index]?.symbol || state.symbol),
+    // The chart cannot prompt; the shell owns the dialog.
+    onTextRequest: (anchor, place) => {
+      promptDialog({
+        title: 'Add text', label: 'Text', value: '', placeholder: 'Note on the chart', confirmLabel: 'Place',
+      }).then((text) => place(text || ''));
+    },
   });
-  chart.setType(state.chartType);
-  chart.setIndicators(state.indicators);
-  chart.setLog(state.log);
-  chart.setMeta({ symbol: state.symbol, tf: state.tf, adjusted: state.adjust, currency: quoteCache.get(state.symbol)?.currency });
-  chart.setTool('cursor');
+  instance.setType(pane.chartType);
+  instance.setIndicators(state.indicators);
+  instance.setLog(state.log);
+  instance.setMeta({
+    symbol: pane.symbol,
+    tf: pane.tf,
+    adjusted: state.adjust,
+    currency: quoteCache.get(pane.symbol)?.currency,
+  });
+  instance.setTool('cursor');
+  canvas.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || chart !== instance) return;
+    chart.setTool('cursor');
+    $$('.draw-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === 'cursor'));
+  });
+  paneCharts[index] = instance;
+  paneSeq[index] = 0;
+  paneAbort[index] = null;
+  paneLoaded[index] = false;
+  return instance;
+}
+
+/** Re-apply pane settings to an existing chart, without a needless rebuild. */
+function applyPaneConfig(index) {
+  const instance = paneCharts[index];
+  const pane = state.panes[index];
+  if (!instance || !pane) return;
+  if (instance.type !== pane.chartType) instance.setType(pane.chartType);
+  instance.setIndicators(state.indicators);
+  instance.setLog(state.log);
+  instance.setMeta({
+    symbol: pane.symbol,
+    tf: pane.tf,
+    adjusted: state.adjust,
+    currency: quoteCache.get(pane.symbol)?.currency,
+  });
+}
+
+/** Ensure every visible cell has a Chart bound to its pane. */
+function syncCharts() {
+  const n = cellCount(state.layout);
+  for (let i = 0; i < n; i += 1) {
+    if (paneCharts[i]) applyPaneConfig(i);
+    else createChartFor(i);
+  }
+  setActiveChart();
+}
+
+function setActiveChart() {
+  chart = paneCharts[state.activePane] || paneCharts[0] || null;
+  document.querySelectorAll('#chartGrid .chart-cell').forEach((cell, i) => {
+    cell.classList.toggle('is-active', i === state.activePane);
+  });
+}
+
+/** Mirror one pane into shared state so single-chart code keeps working. */
+function syncStateFromPane(index) {
+  const pane = state.panes[index];
+  if (!pane) return;
+  state.activePane = index;
+  state.symbol = pane.symbol;
+  state.tf = pane.tf;
+  state.chartType = pane.chartType;
+}
+
+function activatePane(index) {
+  if (index === state.activePane && chart === paneCharts[index]) return;
+  if (!Number.isInteger(index) || index < 0 || index >= cellCount(state.layout)) return;
+  const pane = state.panes[index];
+  if (!pane) return;
+  // Replay is bound to one pane's history; switching panes ends it rather than
+  // silently retargeting the clock at a different symbol.
+  stopReplayMode();
+  const known = universeBy.get(pane.symbol) || profileCache.get(pane.symbol);
+  set({
+    activePane: index,
+    symbol: pane.symbol,
+    name: known?.name || pane.symbol,
+    tf: pane.tf,
+    chartType: pane.chartType,
+    quote: quoteCache.get(pane.symbol) || null,
+  });
+  setActiveChart();
+  paintTimeframe();
+  paintChartTabs();
   updateChipStates();
-  initTradePanel({ ...pageContext(), getChart: () => chart });
+  syncDrawButtons();
+  syncDrawRail();
+  renderChartHead();
+  updateTopQuoteName();
+  updateQuoteUI();
+  if (!paneLoaded[index]) {
+    showChartLoader(index);
+    loadPane(index, { fit: true });
+  }
+  if (state.compare) loadCompareData();
+  ensureQuote(pane.symbol);
+  if (state.rightOpen && !isNarrowPanel()) renderRight(state.rightTab);
+}
+
+/**
+ * Fill panes restored from a saved layout. The active pane is loaded by
+ * openSymbol; every other cell would otherwise sit empty until it was clicked.
+ */
+function loadRestoredPanes() {
+  for (let i = 0; i < cellCount(state.layout); i += 1) {
+    if (i === state.activePane || paneLoaded[i]) continue;
+    showChartLoader(i);
+    loadPane(i, { fit: true });
+  }
+}
+
+/* ----------------------------------------------------------------- bar replay */
+
+/**
+ * Replay always targets the active pane. It opens paused on the leftmost
+ * visible bar — the place the user is looking — and every step rebuilds the
+ * bar space from history up to the cursor, so nothing future can leak into
+ * studies, the scale or drawings.
+ */
+function startReplayMode() {
+  if (!chart || !chart.source.length) {
+    toast({ title: 'Nothing to replay', message: 'Load a chart with history first.', type: 'info' });
+    return;
+  }
+  stopReplayMode();
+  const { start } = chart._visibleSlice();
+  replay = startReplay({ length: chart.source.length, index: start });
+  chart.setReplay(replay);
+  paintReplay();
+  syncReplayTimer();
+}
+
+function stopReplayMode() {
+  if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+  const wasActive = !!replay?.active;
+  replay = null;
+  if (wasActive) {
+    chart?.setReplay(stopReplay());
+    chart?.scrollToEnd();
+  }
+  paintReplay();
+}
+
+function syncReplayTimer() {
+  if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+  if (!replay?.active || !replay.playing) return;
+  replayTimer = setInterval(() => {
+    replay = replayStep(replay, 1);
+    applyReplay();
+    if (replayAtEnd(replay)) {
+      replay = { ...replay, playing: false };
+      syncReplayTimer();
+      paintReplay();
+    }
+  }, intervalMs(replay.speed));
+}
+
+/** Push the clock into the chart and repaint every replay control. */
+function applyReplay() {
+  if (!replay?.active) return;
+  chart?.setReplay(replay);
+  paintReplay();
+}
+
+function seekReplayTo(index) {
+  if (!replay?.active) return;
+  replay = replaySeek(replay, index);
+  applyReplay();
+  // Seek can land on the final bar, which pauses the clock; the running
+  // interval must notice that rather than keep ticking at a clamped bar.
+  syncReplayTimer();
+}
+
+function paintReplay() {
+  const bar = $('#replayBar');
+  const on = !!replay?.active;
+  $('#replayBtn')?.classList.toggle('is-on', on);
+  if (!bar) return;
+  bar.hidden = !on;
+  if (!on) return;
+
+  const pane = state.panes[state.activePane];
+  const last = chart?.data?.[chart.data.length - 1];
+  const intraday = ['1m', '5m', '15m', '30m', '1h'].includes(pane?.tf);
+  const stamp = !last ? '—'
+    : intraday ? fmtDateTime(last.ts) : fmtSessionDate(last.ts, 'America/New_York');
+  const date = $('#replayDate');
+  if (date) date.textContent = `${stamp} · ${replay.index + 1}/${replay.length}`;
+
+  const icon = $('#replayPlayIcon');
+  if (icon) icon.setAttribute('href', replay.playing ? '#i-pause' : '#i-play');
+  const play = $('#replayPlay');
+  if (play) play.setAttribute('aria-label', replay.playing ? 'Pause replay' : 'Play replay');
+  const speed = $('#replaySpeed');
+  if (speed && Number(speed.value) !== replay.speed) speed.value = String(replay.speed);
+}
+
+function bindReplayControls() {
+  $('#replayBtn')?.addEventListener('click', () => {
+    if (replay?.active) stopReplayMode();
+    else startReplayMode();
+  });
+  $('#replayPlay')?.addEventListener('click', () => {
+    if (!replay?.active) return;
+    // Pressing play on the final bar restarts from the first visible bar.
+    if (replayAtEnd(replay)) {
+      const { start } = chart?._visibleSlice?.() || { start: 0 };
+      replay = { ...replaySeek(replay, start), playing: true };
+    } else {
+      replay = replayToggle(replay);
+    }
+    applyReplay();
+    syncReplayTimer();
+  });
+  $('#replayStep')?.addEventListener('click', () => {
+    if (!replay?.active) return;
+    replay = { ...replayStep(replay, 1), playing: false };
+    applyReplay();
+    syncReplayTimer();
+  });
+  $('#replayBack')?.addEventListener('click', () => {
+    if (!replay?.active) return;
+    replay = { ...replayStep(replay, -1), playing: false };
+    applyReplay();
+    syncReplayTimer();
+  });
+  $('#replayExit')?.addEventListener('click', stopReplayMode);
+  $('#replaySpeed')?.addEventListener('change', (e) => {
+    if (!replay?.active) return;
+    replay = replaySetSpeed(replay, e.currentTarget.value);
+    paintReplay();
+    syncReplayTimer();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+    // A focused button already handles Space itself; toggling as well would
+    // play and pause on the same keystroke.
+    if (tag === 'BUTTON' && e.key === ' ') return;
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      if (replay?.active) stopReplayMode();
+      else startReplayMode();
+    } else if (e.key === ' ' && replay?.active) {
+      e.preventDefault();
+      $('#replayPlay')?.click();
+    }
+  });
+}
+
+function paintLayout() {
+  const grid = $('#chartGrid');
+  if (grid) grid.dataset.layout = state.layout;
+  const label = $('#layoutLabel');
+  if (label) label.textContent = state.layout;
+  $('#layoutBtn')?.classList.toggle('is-on', state.layout !== '1');
+}
+
+/** Switch between 1 / 2 / 4 charts, keeping the visible pane when shrinking. */
+function setLayout(layout) {
+  const next = normalizeLayout(layout);
+  if (next === state.layout) return;
+  stopReplayMode();
+  // Materialise the visible pane first, so shrinking never loses its symbol.
+  const kept = shrinkKeepingActive(state.panes, next, state.activePane);
+  state.panes = normalizePanes(next, kept.panes, {
+    symbol: state.symbol, tf: state.tf, chartType: state.chartType,
+  });
+  state.activePane = kept.active;
+  const keep = cellCount(next);
+  for (let i = keep; i < paneCharts.length; i += 1) {
+    paneAbort[i]?.abort();
+    paneCharts[i]?.destroy();
+  }
+  paneCharts.length = keep;
+  paneSeq.length = keep;
+  paneAbort.length = keep;
+  paneLoaded.length = keep;
+  state.layout = next;
+  state.activePane = clampActive(state.activePane, next);
+  syncStateFromPane(state.activePane);
+  set({ layout: next, panes: state.panes, activePane: state.activePane });
+  buildCells();
+  syncCharts();
+  paintLayout();
+  paintTimeframe();
+  paintChartTabs();
+  updateChipStates();
+  renderChartHead();
+  updateTopQuoteName();
+  updateQuoteUI();
+  for (let i = 0; i < keep; i += 1) {
+    if (paneLoaded[i]) continue;
+    showChartLoader(i);
+    loadPane(i, { fit: true });
+  }
+  if (state.compare) loadCompareData();
 }
 
 /* ---------------------------------------------------------------- market clock */
@@ -253,15 +647,17 @@ function updateQuoteUI() {
 /* --------------------------------------------------------------- symbol / chart */
 async function openSymbol(symbol, { initial = false } = {}) {
   const clean = String(symbol || '').trim().toUpperCase();
+  if (clean !== state.symbol) stopReplayMode();
   if (!/^[A-Z0-9.\-^]{1,12}$/.test(clean)) {
     toast({ title: 'Invalid symbol', message: 'Use up to 12 characters: letters, digits, dots or dashes.', type: 'error' });
     return;
   }
   if (clean !== state.symbol) {
     profileCache.delete(clean);
-    chart.clearCompare();
+    chart?.clearCompare();
   }
   const known = universeBy.get(clean) || profileCache.get(clean);
+  state.panes = updatePane(state.panes, state.activePane, { symbol: clean });
   set({ symbol: clean, name: known?.name || clean, quote: quoteCache.get(clean) || null });
   $('#palette')?.setAttribute('hidden', '');
   closePopover();
@@ -282,7 +678,7 @@ async function openSymbol(symbol, { initial = false } = {}) {
   if (state.view === 'chart') {
     applyChartPosition(clean);
     refreshTradePanel({ quiet: true });
-    $('#chartCanvas')?.focus?.({ preventScroll: true });
+    chart?.canvas?.focus?.({ preventScroll: true });
   }
 }
 
@@ -299,31 +695,37 @@ async function ensureQuote(symbol) {
 }
 
 async function loadChart({ fit = true } = {}) {
-  const symbol = state.symbol;
-  const tf = state.tf;
-  const seq = ++chartSeq;
-  chartAbort?.abort();
+  return loadPane(state.activePane, { fit });
+}
+
+/** Load one pane's history without disturbing the others. */
+async function loadPane(index, { fit = true } = {}) {
+  const pane = state.panes[index];
+  const instance = paneCharts[index];
+  if (!pane || !instance) return;
+  const { symbol, tf } = pane;
+  const seq = (paneSeq[index] || 0) + 1;
+  paneSeq[index] = seq;
+  paneAbort[index]?.abort();
   const controller = new AbortController();
-  chartAbort = controller;
-  showChartLoader();
+  paneAbort[index] = controller;
+  const active = index === state.activePane;
+  if (active) showChartLoader(index);
   try {
     const baseTf = TF_BASE(tf);
     const lookback = TF_LOOKBACK_DAYS[tf];
     const start = lookback ? new Date(Date.now() - lookback * 86400000).toISOString() : undefined;
     const res = await api.history(symbol, baseTf, { adjusted: state.adjust, signal: controller.signal, start });
-    if (seq !== chartSeq || symbol !== state.symbol || tf !== state.tf) return;
+    if (seq !== paneSeq[index] || controller.signal.aborted) return;
     let candles = res.candles || [];
     if (TF_AGG[tf]) candles = aggregateCandles(candles, TF_AGG[tf]);
-    lastCandles = candles;
-    $('#chartLoader').hidden = true;
-    $('#chartError').hidden = true;
-    if (!lastCandles.length) {
-      chart.setData([], { symbol, tf, adjusted: res.adjusted, stale: res.stale });
-      showChartEmpty();
+    if (!candles.length) {
+      instance.setData([], { symbol, tf, adjusted: res.adjusted, stale: res.stale });
+      paneLoaded[index] = false;
+      if (active) showChartEmpty(index);
       return;
     }
-    $('#chartEmpty').hidden = true;
-    chart.setMeta({
+    instance.setMeta({
       symbol,
       tf,
       adjusted: res.adjusted,
@@ -331,12 +733,18 @@ async function loadChart({ fit = true } = {}) {
       previousClose: quoteCache.get(symbol)?.previous_close,
       currency: quoteCache.get(symbol)?.currency,
     });
-    chart.setData(lastCandles, { symbol, tf, adjusted: res.adjusted, stale: res.stale }, { fit });
-    chart.setDrawings(getDrawings());
-    chart.setCompare(null);
+    instance.setData(candles, { symbol, tf, adjusted: res.adjusted, stale: res.stale }, { fit });
+    instance.setDrawings(getDrawings(symbol, tf));
+    // A timeframe or symbol change loads a different drawing view, so the
+    // history controls must reflect that view rather than the previous one.
+    if (index === state.activePane) syncDrawButtons();
+    paneLoaded[index] = true;
+    clearPaneOverlays(index);
+    if (!active) return;
+    lastCandles = candles;
     const providers = (res.providers || []).join(', ') || 'cache';
     const flags = [
-      `${lastCandles.length} bars`,
+      `${candles.length} bars`,
       `${TF_LABEL[tf] || tf} · ${res.adjusted ? 'adjusted' : 'raw'}`,
       providers,
       res.stale ? 'cached' : 'live',
@@ -350,41 +758,62 @@ async function loadChart({ fit = true } = {}) {
     renderChartHead();
     if (state.compare) loadCompareData();
   } catch (err) {
-    if (controller.signal.aborted || seq !== chartSeq) return;
-    $('#chartLoader').hidden = true;
-    showChartError(err);
+    if (controller.signal.aborted || seq !== paneSeq[index]) return;
+    if (active) showChartError(index, err);
   }
 }
 
-function showChartLoader() {
-  $('#chartLoader').hidden = false;
-  $('#chartLoaderText').textContent = 'Loading chart…';
-  $('#chartEmpty').hidden = true;
-  $('#chartError').hidden = true;
+function clearPaneOverlays(index) {
+  for (const kind of ['loader', 'empty', 'error']) {
+    const box = paneOverlay(index, kind);
+    if (box) box.hidden = true;
+  }
 }
 
-function showChartEmpty() {
-  const box = $('#chartEmpty');
-  box.innerHTML = `${icon('chart')}<b>No bars for this range</b><span>${esc(state.symbol)} has no ${esc(state.tf)} candles available right now.</span><button class="btn btn-sm" data-retry>Try again</button>`;
+function showChartLoader(index = state.activePane) {
+  const loader = paneOverlay(index, 'loader');
+  if (loader) {
+    loader.hidden = false;
+    const text = loader.querySelector('span:last-child');
+    if (text) text.textContent = 'Loading chart…';
+  }
+  for (const kind of ['empty', 'error']) {
+    const box = paneOverlay(index, kind);
+    if (box) box.hidden = true;
+  }
+}
+
+function showChartEmpty(index = state.activePane) {
+  const box = paneOverlay(index, 'empty');
+  const pane = state.panes[index] || state;
+  if (!box) return;
+  box.innerHTML = `${icon('chart')}<b>No bars for this range</b><span>${esc(pane.symbol)} has no ${esc(pane.tf)} candles available right now.</span><button class="btn btn-sm" data-retry>Try again</button>`;
   box.hidden = false;
-  box.querySelector('[data-retry]')?.addEventListener('click', () => loadChart());
-  $('#statusLeft').textContent = 'No data returned for this range.';
+  box.querySelector('[data-retry]')?.addEventListener('click', () => loadPane(index, { fit: true }));
+  const loader = paneOverlay(index, 'loader');
+  if (loader) loader.hidden = true;
+  if (index === state.activePane) $('#statusLeft').textContent = 'No data returned for this range.';
 }
 
-function showChartError(err) {
-  const box = $('#chartError');
+function showChartError(index, err) {
+  const box = paneOverlay(index, 'error');
+  if (!box) return;
   box.innerHTML = `${icon('info')}<b>Could not load the chart</b><span>${esc(err.message || 'The data source did not respond.')}</span><button class="btn btn-sm" data-retry>Retry</button>`;
   box.hidden = false;
-  box.querySelector('[data-retry]')?.addEventListener('click', () => loadChart());
-  $('#statusLeft').textContent = 'Chart request failed.';
+  box.querySelector('[data-retry]')?.addEventListener('click', () => loadPane(index, { fit: true }));
+  const loader = paneOverlay(index, 'loader');
+  if (loader) loader.hidden = true;
+  if (index === state.activePane) $('#statusLeft').textContent = 'Chart request failed.';
 }
 
 function changeTimeframe(tf) {
   if (!TF_LIST.includes(tf)) return;
+  stopReplayMode();
+  state.panes = updatePane(state.panes, state.activePane, { tf });
   set({ tf });
   paintTimeframe();
   chart.scrollToEnd();
-  showChartLoader();
+  showChartLoader(state.activePane);
   loadChart();
   loadCompareData();
 }
@@ -396,8 +825,8 @@ function paintTimeframe() {
 }
 
 function paintChartTabs() {
-  const labels = { candles: 'Candles', hollow: 'Hollow', bars: 'Bars', line: 'Line', area: 'Area', heikin: 'Heikin' };
-  $('#chartTypeLabel').textContent = labels[state.chartType] || 'Candles';
+  const label = CHART_TYPES.find(([id]) => id === state.chartType)?.[1];
+  $('#chartTypeLabel').textContent = label || 'Candles';
   const active = Object.entries(state.indicators).some(([key, value]) => (
     ['sma20', 'sma50', 'ema21', 'bb', 'vwap', 'rsi', 'macd'].includes(key) ? value : false
   )) || state.indicators.volume === false;
@@ -607,6 +1036,8 @@ function bindChartControls() {
         <span>${label}</span><svg class="ic check"><use href="#i-check"/></svg></button>`).join('')}`,
     { onMount: (el, close) => {
       el.querySelectorAll('[data-type]').forEach((btn) => btn.addEventListener('click', () => {
+        stopReplayMode();
+        state.panes = updatePane(state.panes, state.activePane, { chartType: btn.dataset.type });
         set({ chartType: btn.dataset.type });
         chart.setType(state.chartType);
         paintChartTabs();
@@ -618,24 +1049,25 @@ function bindChartControls() {
   });
 
   $('#indicatorBtn').addEventListener('click', (e) => {
-    const items = [
-      ['sma20', 'SMA 20', 'gold'], ['sma50', 'SMA 50', 'green'], ['ema21', 'EMA 21', 'white'],
-      ['bb', 'Bollinger Bands (20,2)', ''], ['vwap', 'Session VWAP', ''],
-      ['volume', 'Volume', ''], ['rsi', 'RSI 14', ''], ['macd', 'MACD 12 26 9', ''],
-    ];
+    // The menu is derived from the registry, so a new study appears here without
+    // touching the shell. Panes keep the pre-registry order (volume, RSI, MACD)
+    // by reading SEPARATE_ORDER backwards.
+    const overlays = STUDIES.filter((s) => s.kind === 'overlay');
+    const panes = SEPARATE_ORDER.map((id) => STUDIES.find((s) => s.id === id)).filter(Boolean).reverse();
+    const row = (s) => `<label class="pop-check"><input type="checkbox" data-ind="${s.id}" ${isEnabled(s, state.indicators) ? 'checked' : ''}> ${s.menuLabel || s.label}</label>`;
     openPopover(e.currentTarget, `
       <div class="popover-title">Overlays</div>
-      ${items.slice(0, 5).map(([key, label]) => `<label class="pop-check"><input type="checkbox" data-ind="${key}" ${state.indicators[key] ? 'checked' : ''}> ${label}</label>`).join('')}
+      ${overlays.map(row).join('')}
       <div class="pop-sep"></div>
       <div class="popover-title">Panes</div>
-      ${items.slice(5).map(([key, label]) => `<label class="pop-check"><input type="checkbox" data-ind="${key}" ${key === 'volume' ? state.indicators.volume !== false : state.indicators[key] ? 'checked' : ''}> ${label}</label>`).join('')}`,
+      ${panes.map(row).join('')}`,
     { onMount: (el) => {
       el.querySelectorAll('[data-ind]').forEach((box) => box.addEventListener('change', () => {
         const key = box.dataset.ind;
         const next = { ...state.indicators, [key]: box.checked };
         if (key === 'volume' && box.checked) delete next.volume;
         set({ indicators: next });
-        chart.setIndicators(state.indicators);
+        paneCharts.forEach((instance) => instance?.setIndicators(state.indicators));
         paintChartTabs();
         chart._ephemeral = null;
         chart.dirty = true;
@@ -645,10 +1077,21 @@ function bindChartControls() {
 
   $('#compareBtn').addEventListener('click', (e) => openComparePicker(e.currentTarget));
 
+  $('#layoutBtn').addEventListener('click', (e) => openPopover(e.currentTarget, `
+    <div class="popover-title">Chart layout</div>
+    ${LAYOUTS.map((l) => `<button class="pop-item ${state.layout === l ? 'is-active' : ''}" data-layout="${l}">
+      <span>${LAYOUT_LABELS[l]}</span><svg class="ic check"><use href="#i-check"/></svg></button>`).join('')}`,
+  { onMount: (el, close) => {
+    el.querySelectorAll('[data-layout]').forEach((btn) => btn.addEventListener('click', () => {
+      setLayout(btn.dataset.layout);
+      close();
+    }));
+  } }));
+
   $('#adjustBtn').addEventListener('click', () => toggleAdjust());
   $('#logBtn').addEventListener('click', () => {
     set({ log: !state.log });
-    chart.setLog(state.log);
+    paneCharts.forEach((instance) => instance?.setLog(state.log));
     updateChipStates();
     toast({ title: `Log scale ${state.log ? 'on' : 'off'}`, timeout: 1400 });
   });
@@ -673,26 +1116,46 @@ function bindChartControls() {
   });
 
   $$('.draw-btn').forEach((btn) => btn.addEventListener('click', () => {
+    if (btn.dataset.action === 'magnet') {
+      const next = !chart.magnet;
+      paneCharts.forEach((instance) => instance && instance.setMagnet(next));
+      $$('.draw-btn[data-action="magnet"]').forEach((b) => {
+        b.classList.toggle('is-active', next);
+        b.setAttribute('aria-pressed', String(next));
+      });
+      return;
+    }
+    if (btn.dataset.action === 'objects') { openDrawObjects(btn); }
+    if (btn.dataset.action === 'undo') { undoDrawings(state.activePane); return; }
+    if (btn.dataset.action === 'redo') { redoDrawings(state.activePane); return; }
+    if (!btn.dataset.tool) return;
     const tool = btn.dataset.tool;
     chart.setTool(tool);
     $$('.draw-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
     if (tool === 'erase') toast({ title: 'Click a drawing to delete it', timeout: 2200 });
+    if (tool === 'channel' || tool === 'pitchfork') {
+      toast({ title: `${tool === 'channel' ? 'Parallel channel' : 'Pitchfork'}: click 3 anchors`, timeout: 2600 });
+    }
   }));
 
-  $('#chartCanvas').addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      chart.setTool('cursor');
-      $$('.draw-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === 'cursor'));
-    }
-  });
+  $('#drawUndo').addEventListener('click', () => undoDrawings(state.activePane));
+  $('#drawRedo').addEventListener('click', () => redoDrawings(state.activePane));
+
+  // Per-canvas Escape handling lives in createChartFor, so every pane gets it.
+
+  // Per-canvas Escape handling lives in createChartFor, so every pane gets it.
 }
 
 function toggleAdjust() {
+  stopReplayMode();
   set({ adjust: !state.adjust });
   updateChipStates();
   $('#setAdjust')?.classList.toggle('is-on', state.adjust);
-  showChartLoader();
-  loadChart();
+  // Adjustment is shared by every pane, so they all reload.
+  paneCharts.forEach((_, index) => {
+    showChartLoader(index);
+    loadPane(index, { fit: false });
+  });
   loadCompareData();
 }
 
@@ -1177,7 +1640,7 @@ function rightAlertsHTML() {
     </form>
     <div class="alert-list">
       ${rows.length ? rows.map((a) => `<div class="alert-row ${a.triggeredAt ? 'triggered' : ''}">
-        <div class="alert-main"><div class="alert-sym">${a.condition === 'above' ? '↑' : '↓'} ${fmtQuote(a.target, ccy)}</div>
+        <div class="alert-main"><div class="alert-sym"><span class="tag ${alertKindLabel(a) === 'indicator' ? 'green' : ''}">${alertKindLabel(a)}</span> ${esc(alertCondition(a, (v) => fmtQuote(v, ccy)))}</div>
         <div class="alert-cond">${a.triggeredAt ? `Triggered ${timeAgo(a.triggeredAt)} at ${fmtQuote(a.triggerPrice, ccy)}` : esc(a.note || 'Waiting')}</div></div>
         <button class="alert-del" data-del="${esc(a.id)}" aria-label="Delete">${icon('trash')}</button></div>`).join('') : '<div class="empty" style="padding:16px 0">No alerts for this symbol yet.</div>'}
     </div>
@@ -1208,6 +1671,51 @@ function updateRightQuote() {
   price.textContent = fmtQuote(q.price, q.currency);
   chg.textContent = fmtPct(q.change_percent);
   chg.className = `rp-chg ${signedClass(q.change_percent)}`;
+}
+
+/* Alert at a level picked on the chart. The drawing is a price line, so this
+   is an ordinary price alert tagged `drawing` for the manager. */
+function openLevelAlert(drawing, symbol) {
+  const price = Number(drawing?.p);
+  if (!Number.isFinite(price) || price <= 0) return;
+  const clean = String(symbol || state.symbol).toUpperCase();
+  const ccy = quoteCache.get(clean)?.currency;
+  const { close } = openModal(`
+    <div class="modal-head">
+      <div>
+        <div class="modal-title">Alert at <span class="td-side-label">${fmtQuote(price, ccy)}</span></div>
+        <div class="modal-sub">${esc(clean)} · level from your drawing · checked by the server</div>
+      </div>
+      <button class="icon-btn sm" data-close aria-label="Close">${icon('x')}</button>
+    </div>
+    <div class="form-grid">
+      <label>Condition
+        <select class="field" id="lvlCond">
+          <option value="above">Price rises above</option>
+          <option value="below">Price falls below</option>
+        </select>
+      </label>
+      <label>Note (optional)
+        <input class="field" id="lvlNote" maxlength="80" placeholder="e.g. range high">
+      </label>
+      <button class="btn btn-gold btn-block" id="lvlCreate">${icon('bell')} Create alert</button>
+      <div class="form-note">Price alerts are one-shot: they stop after firing unless you restart them.</div>
+    </div>`);
+
+  $('#lvlCreate').addEventListener('click', async () => {
+    const condition = $('#lvlCond').value;
+    const note = $('#lvlNote').value.trim();
+    const created = await createAlert({
+      symbol: clean, kind: 'drawing', condition, target: price, note,
+    });
+    if (!created) return;
+    close();
+    toast({
+      title: 'Alert created',
+      message: `${clean} ${condition === 'above' ? 'above' : 'below'} ${fmtQuote(price, ccy)}`,
+      type: 'success',
+    });
+  });
 }
 
 /* ---------------------------------------------------------------------- alerts */
@@ -1268,7 +1776,7 @@ async function refreshAlerts({ notify = true } = {}) {
       const q = quoteCache.get(alert.symbol);
       toast({
         title: `${alert.symbol} alert triggered`,
-        message: `${alert.condition === 'above' ? 'Rose above' : 'Fell below'} ${fmtQuote(alert.target, q?.currency)} · now ${fmtQuote(alert.triggerPrice, q?.currency)}`,
+        message: `${alertCondition(alert, (v) => fmtQuote(v, q?.currency))} · now ${fmtQuote(alert.triggerPrice, q?.currency)}`,
         type: 'alert',
         timeout: 9000,
       });
@@ -1472,6 +1980,7 @@ function goto(view, { silent = false } = {}) {
   if (silent) return;
   if (view === 'markets') renderMarkets($('#page-markets'), pageContext());
   if (view === 'screener') renderScreener($('#page-screener'), pageContext());
+  if (view === 'backtest') renderBacktest($('#page-backtest'), pageContext());
   if (view === 'paper') renderPaper($('#page-paper'), pageContext());
   if (view === 'news') renderNews($('#page-news'), pageContext());
   if (view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
@@ -1492,6 +2001,7 @@ function pageContext() {
     toast,
     addAlert: createAlert,
     removeAlert: deleteAlert,
+    previewAlert: storePreviewAlert,
     refreshAlerts,
     setSetting,
     toggleAdjust,
@@ -1581,7 +2091,21 @@ function globalKeys(e) {
     return;
   }
   if (typing) return;
-  const toolMap = { v: 'cursor', t: 'trend', h: 'hline', r: 'rect', f: 'fib', m: 'measure' };
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) redoDrawings(state.activePane);
+    else undoDrawings(state.activePane);
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    redoDrawings(state.activePane);
+    return;
+  }
+  const toolMap = {
+    v: 'cursor', t: 'trend', h: 'hline', r: 'rect', f: 'fib', m: 'measure',
+    c: 'channel', p: 'pitchfork', b: 'brush', x: 'text',
+  };
   if (toolMap[e.key.toLowerCase()] && state.view === 'chart') {
     const tool = toolMap[e.key.toLowerCase()];
     chart.setTool(tool);
@@ -1594,6 +2118,8 @@ function showShortcuts() {
     ['Command palette', '⌘K / Ctrl K'], ['Search symbols', '/'],
     ['Cursor tool', 'V'], ['Trend line', 'T'], ['Horizontal line', 'H'],
     ['Rectangle', 'R'], ['Fibonacci', 'F'], ['Measure', 'M'],
+    ['Parallel channel', 'C'], ['Pitchfork', 'P'], ['Brush', 'B'], ['Text', 'X'],
+    ['Undo drawing', '⌘Z / Ctrl Z'], ['Redo drawing', '⇧⌘Z / Ctrl Y'],
     ['Zoom chart', 'Scroll'], ['Pan chart', 'Drag / Shift scroll'],
     ['Fit chart', 'Double-click / Home'], ['Close menus', 'Esc'],
     ['Shortcuts', '?'],
@@ -1625,12 +2151,133 @@ function resetSettings() {
 
 function clearDrawings() {
   clearAllDrawings();
+  paneHistory.clear();
   chart.setDrawings([]);
+  syncDrawButtons();
 }
 
 function countDrawings() {
-  const all = storage('drawings', {});
+  const all = storage('drawings.v2', {});
   return Object.values(all).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
+}
+
+/* --------------------------------------------------------------- drawing shell */
+/* History belongs to a (pane, symbol, timeframe) view. Reusing a 1d snapshot on
+   a 1h chart would treat 1h drawings as deleted, so a mismatch starts fresh. */
+function historyFor(index) {
+  const pane = state.panes[index];
+  if (!pane) return null;
+  let entry = paneHistory.get(index);
+  if (!entry || entry.symbol !== pane.symbol || entry.tf !== pane.tf) {
+    entry = { symbol: pane.symbol, tf: pane.tf, history: createHistory() };
+    paneHistory.set(index, entry);
+  }
+  return entry.history;
+}
+
+function paneSnapshotHistory(index) {
+  const entry = paneHistory.get(index);
+  const pane = state.panes[index];
+  if (!entry || !pane) return null;
+  return entry.symbol === pane.symbol && entry.tf === pane.tf ? entry.history : null;
+}
+
+function syncDrawButtons() {
+  const history = paneSnapshotHistory(state.activePane);
+  const undoBtn = $('#drawUndo');
+  const redoBtn = $('#drawRedo');
+  if (undoBtn) undoBtn.disabled = !canUndo(history);
+  if (redoBtn) redoBtn.disabled = !canRedo(history);
+}
+
+function syncDrawRail() {
+  const magnetBtn = $('.draw-btn[data-action="magnet"]');
+  if (magnetBtn) {
+    magnetBtn.classList.toggle('is-active', !!chart.magnet);
+    magnetBtn.setAttribute('aria-pressed', String(!!chart.magnet));
+  }
+  $$('.draw-btn[data-tool]').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === chart.tool));
+}
+
+function undoDrawings(index) {
+  const instance = paneCharts[index];
+  const pane = state.panes[index];
+  const history = paneSnapshotHistory(index);
+  if (!instance || !pane || !history) return false;
+  const snapshot = undoHistory(history, instance.drawings);
+  if (!snapshot) return false;
+  instance.setDrawings(snapshot);
+  saveDrawings(snapshot, pane.symbol, pane.tf);
+  syncDrawButtons();
+  return true;
+}
+
+function redoDrawings(index) {
+  const instance = paneCharts[index];
+  const pane = state.panes[index];
+  const history = paneSnapshotHistory(index);
+  if (!instance || !pane || !history) return false;
+  const snapshot = redoHistory(history, instance.drawings);
+  if (!snapshot) return false;
+  instance.setDrawings(snapshot);
+  saveDrawings(snapshot, pane.symbol, pane.tf);
+  syncDrawButtons();
+  return true;
+}
+
+/** Object tree for the active pane: select, hide, share across timeframes, delete. */
+function openDrawObjects(anchor) {
+  const index = state.activePane;
+  const instance = paneCharts[index];
+  if (!instance) return;
+  const history = historyFor(index) || createHistory();
+  const list = instance.drawings;
+  const items = list.length
+    ? list.map((drawing) => {
+      const selected = drawing.id === instance.selectedId;
+      return `<div class="obj-row${selected ? ' is-selected' : ''}" data-id="${esc(drawing.id)}">
+        <button class="obj-label" data-select title="Select on chart">${esc(drawingLabel(drawing))}</button>
+        <button class="obj-icon" data-scope title="${drawing.scope === 'all' ? 'Shown on every timeframe' : 'Shown on this timeframe only'}">${drawing.scope === 'all' ? 'ALL' : 'TF'}</button>
+        <button class="obj-icon" data-visible aria-label="${drawing.visible === false ? 'Show' : 'Hide'}">${icon(drawing.visible === false ? 'eye-off' : 'eye')}</button>
+        <button class="obj-icon obj-del" data-del aria-label="Delete drawing">${icon('trash')}</button>
+      </div>`;
+    }).join('')
+    : '<div class="pop-note">No drawings on this view. Pick a tool and click the chart.</div>';
+  openPopover(anchor, `
+    <div class="popover-title">Objects <span class="muted">${list.length}</span></div>
+    <div class="obj-list">${items}</div>
+    <div class="pop-sep"></div>
+    <div class="obj-actions">
+      <button class="pop-item" data-undo ${canUndo(history) ? '' : 'disabled'}>${icon('undo')} Undo</button>
+      <button class="pop-item" data-redo ${canRedo(history) ? '' : 'disabled'}>${icon('redo')} Redo</button>
+    </div>
+  `, { width: 300, onMount(pop) {
+    pop.addEventListener('click', (e) => {
+      if (e.target.closest('[data-undo]')) { undoDrawings(index); openDrawObjects(anchor); return; }
+      if (e.target.closest('[data-redo]')) { redoDrawings(index); openDrawObjects(anchor); return; }
+      const row = e.target.closest('[data-id]');
+      if (!row) return;
+      const drawing = instance.drawings.find((d) => d.id === row.dataset.id);
+      if (!drawing) return;
+      if (e.target.closest('[data-select]')) {
+        instance.selectDrawing(drawing.id);
+        openDrawObjects(anchor);
+        return;
+      }
+      if (e.target.closest('[data-visible]')) {
+        instance.updateDrawing(drawing.id, { visible: drawing.visible === false });
+      } else if (e.target.closest('[data-scope]')) {
+        const shared = drawing.scope !== 'all';
+        instance.updateDrawing(drawing.id, {
+          scope: shared ? 'all' : 'tf',
+          tf: shared ? drawing.tf : (instance.meta.tf || drawing.tf),
+        });
+      } else if (e.target.closest('[data-del]')) {
+        instance.removeDrawing(drawing.id);
+      }
+      openDrawObjects(anchor);
+    });
+  }});
 }
 
 /* ----------------------------------------------------------------------- misc */

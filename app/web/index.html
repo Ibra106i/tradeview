@@ -35,7 +35,10 @@
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></symbol>
     <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.2a2.6 2.6 0 1 1 3.7 2.3c-.9.5-1.3 1-1.3 1.9M12 17h.01"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
     <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></symbol>
     <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></symbol>
     <symbol id="i-trend" viewBox="0 0 24 24"><path d="M4 17l6-7 4 3 6-8"/><circle cx="4" cy="17" r="1.4"/><circle cx="20" cy="5" r="1.4"/></symbol>
@@ -43,6 +46,13 @@
     <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5"/></symbol>
     <symbol id="i-fib" viewBox="0 0 24 24"><path d="M3 5h18M3 9.7h18M3 14.4h18M3 19h18"/><path d="M6 3v18" opacity=".35"/></symbol>
     <symbol id="i-measure" viewBox="0 0 24 24"><path d="M4 20L20 4M4 14v6h6M14 4h6v6"/></symbol>
+    <symbol id="i-channel" viewBox="0 0 24 24"><path d="M3 14l18-7M3 20l18-7"/><path d="M20 4v9" opacity=".4"/></symbol>
+    <symbol id="i-pitchfork" viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M5 3l5 18M19 3l-5 18"/></symbol>
+    <symbol id="i-brush" viewBox="0 0 24 24"><path d="M3 15c3-6 6 4 9-2s6 3 9-4"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 5h14M12 5v14M8 19h8"/></symbol>
+    <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M5 3v9a7 7 0 0 0 14 0V3h-4v9a3 3 0 0 1-6 0V3z"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 9h10a5 5 0 0 1 0 10h-3"/><path d="M8 5L4 9l4 4"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M20 9H10a5 5 0 0 0 0 10h3"/><path d="M16 5l4 4-4 4"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/></symbol>
@@ -118,6 +128,9 @@
         <button class="rail-btn" data-page="alerts" aria-label="Alerts" title="Alerts">
           <svg class="ic"><use href="#i-bell"/></svg><span class="rail-label">Alerts</span>
         </button>
+        <button class="rail-btn" data-page="backtest" aria-label="Strategy tester" title="Strategy tester">
+          <svg class="ic"><use href="#i-activity"/></svg><span class="rail-label">Backtest</span>
+        </button>
         <button class="rail-btn" data-page="paper" aria-label="Paper trading" title="Paper trading">
           <svg class="ic"><use href="#i-wallet"/></svg><span class="rail-label">Paper</span>
         </button>
@@ -169,6 +182,19 @@
             <button class="tool-btn" id="compareBtn" title="Compare symbol">
               <svg class="ic"><use href="#i-layers"/></svg><span>Compare</span>
             </button>
+            <button class="tool-btn" id="layoutBtn" title="Chart layout">
+              <svg class="ic"><use href="#i-grid"/></svg><span id="layoutLabel">1</span>
+              <svg class="ic caret"><use href="#i-chevron-down"/></svg>
+            </button>
+            <button class="tool-btn" id="replayBtn" title="Bar replay (R)">
+              <svg class="ic"><use href="#i-clock"/></svg><span>Replay</span>
+            </button>
+            <button class="icon-btn sm" id="drawUndo" aria-label="Undo drawing" title="Undo drawing (Ctrl Z)">
+              <svg class="ic"><use href="#i-undo"/></svg>
+            </button>
+            <button class="icon-btn sm" id="drawRedo" aria-label="Redo drawing" title="Redo drawing (Ctrl Y)">
+              <svg class="ic"><use href="#i-redo"/></svg>
+            </button>
             <div class="spacer"></div>
             <button class="chip-btn" id="adjustBtn" title="Adjust for splits and dividends">ADJ</button>
             <button class="chip-btn" id="logBtn" title="Logarithmic price scale">LOG</button>
@@ -180,39 +206,86 @@
             </button>
           </div>
 
+          <div class="replay-bar" id="replayBar" hidden>
+            <span class="replay-tag">REPLAY</span>
+            <button class="icon-btn sm" id="replayBack" aria-label="Step back one bar" title="Step back">
+              <svg class="ic"><use href="#i-chevron-left"/></svg>
+            </button>
+            <button class="icon-btn sm" id="replayPlay" aria-label="Play replay" title="Play / pause">
+              <svg class="ic"><use href="#i-play" id="replayPlayIcon"/></svg>
+            </button>
+            <button class="icon-btn sm" id="replayStep" aria-label="Step forward one bar" title="Step forward">
+              <svg class="ic"><use href="#i-chevron-right"/></svg>
+            </button>
+            <select class="replay-speed" id="replaySpeed" aria-label="Replay speed">
+              <option value="1">1×</option><option value="2">2×</option>
+              <option value="5">5×</option><option value="10">10×</option>
+            </select>
+            <span class="replay-date" id="replayDate">—</span>
+            <span class="replay-hint">Click a bar to jump</span>
+            <button class="btn btn-sm" id="replayExit">Exit replay</button>
+          </div>
+
           <div class="chart-shell" id="chartShell">
-            <div class="chart-wrap" id="chartWrap">
+            <div class="chart-grid" id="chartGrid" data-layout="1">
+              <div class="chart-cell" id="chartCell0" data-pane="0">
+                <div class="chart-wrap" id="chartWrap">
               <canvas id="chartCanvas" tabindex="0" aria-label="Price chart. Use arrow keys to pan, plus and minus to zoom."></canvas>
               <div class="chart-legend" id="chartLegend"></div>
               <div class="draw-rail glass" id="drawRail" aria-label="Drawing tools">
-                <button class="draw-btn is-active" data-tool="cursor" title="Cursor (V)">
-                  <svg class="ic"><use href="#i-cursor"/></svg>
-                </button>
-                <button class="draw-btn" data-tool="trend" title="Trend line (T)">
-                  <svg class="ic"><use href="#i-trend"/></svg>
-                </button>
-                <button class="draw-btn" data-tool="hline" title="Horizontal line (H)">
-                  <svg class="ic"><use href="#i-hline"/></svg>
-                </button>
-                <button class="draw-btn" data-tool="rect" title="Rectangle (R)">
-                  <svg class="ic"><use href="#i-rect"/></svg>
-                </button>
-                <button class="draw-btn" data-tool="fib" title="Fibonacci retracement (F)">
-                  <svg class="ic"><use href="#i-fib"/></svg>
-                </button>
-                <button class="draw-btn" data-tool="measure" title="Measure (M)">
-                  <svg class="ic"><use href="#i-measure"/></svg>
-                </button>
-                <div class="draw-sep"></div>
-                <button class="draw-btn" data-tool="erase" title="Delete drawings">
-                  <svg class="ic"><use href="#i-trash"/></svg>
-                </button>
+                <div class="draw-col">
+                  <button class="draw-btn is-active" data-tool="cursor" title="Cursor (V)">
+                    <svg class="ic"><use href="#i-cursor"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="trend" title="Trend line (T)">
+                    <svg class="ic"><use href="#i-trend"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="hline" title="Horizontal line (H)">
+                    <svg class="ic"><use href="#i-hline"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="rect" title="Rectangle (R)">
+                    <svg class="ic"><use href="#i-rect"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="fib" title="Fibonacci retracement (F)">
+                    <svg class="ic"><use href="#i-fib"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="channel" title="Parallel channel (C)">
+                    <svg class="ic"><use href="#i-channel"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="pitchfork" title="Pitchfork (P)">
+                    <svg class="ic"><use href="#i-pitchfork"/></svg>
+                  </button>
+                </div>
+                <div class="draw-col">
+                  <button class="draw-btn" data-tool="brush" title="Brush (B)">
+                    <svg class="ic"><use href="#i-brush"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="text" title="Text (X)">
+                    <svg class="ic"><use href="#i-text"/></svg>
+                  </button>
+                  <button class="draw-btn" data-tool="measure" title="Measure (M)">
+                    <svg class="ic"><use href="#i-measure"/></svg>
+                  </button>
+                  <div class="draw-sep"></div>
+                  <button class="draw-btn" data-action="magnet" aria-pressed="false" title="Magnet snap to OHLC">
+                    <svg class="ic"><use href="#i-magnet"/></svg>
+                  </button>
+                  <button class="draw-btn" data-action="objects" aria-haspopup="dialog" title="Object tree">
+                    <svg class="ic"><use href="#i-sliders"/></svg>
+                  </button>
+                  <div class="draw-sep"></div>
+                  <button class="draw-btn" data-tool="erase" title="Delete drawings">
+                    <svg class="ic"><use href="#i-trash"/></svg>
+                  </button>
+                </div>
               </div>
               <div class="chart-loader" id="chartLoader" hidden>
                 <span class="spinner"></span><span id="chartLoaderText">Loading chart…</span>
               </div>
               <div class="chart-empty" id="chartEmpty" hidden></div>
               <div class="chart-error" id="chartError" hidden></div>
+                </div>
+              </div>
             </div>
             <div class="chart-status" id="chartStatus">
               <span id="statusLeft">—</span>
@@ -243,6 +316,7 @@
         <section class="page" id="page-markets" aria-label="Markets"></section>
         <section class="page" id="page-screener" aria-label="Screener"></section>
         <section class="page" id="page-news" aria-label="News"></section>
+        <section class="page" id="page-backtest" aria-label="Strategy tester"></section>
         <section class="page" id="page-paper" aria-label="Paper trading"></section>
         <section class="page" id="page-alerts" aria-label="Price alerts"></section>
         <section class="page" id="page-settings" aria-label="Settings"></section>
@@ -291,6 +365,7 @@
     <button data-page="screener"><svg class="ic"><use href="#i-filter"/></svg><span>Screener</span></button>
     <button data-page="news"><svg class="ic"><use href="#i-news"/></svg><span>News</span></button>
     <button data-page="alerts"><svg class="ic"><use href="#i-bell"/></svg><span>Alerts</span></button>
+    <button data-page="backtest"><svg class="ic"><use href="#i-activity"/></svg><span>Test</span></button>
     <button data-page="paper"><svg class="ic"><use href="#i-wallet"/></svg><span>Paper</span></button>
   </div>
 

@@ -2,7 +2,7 @@
 
 const TIMEOUT = 20000;
 
-async function request(path, { params, method = 'GET', body, signal } = {}) {
+async function request(path, { params, method = 'GET', body, signal, timeout = TIMEOUT } = {}) {
   const url = new URL(path, window.location.origin);
   if (params) {
     for (const [key, value] of Object.entries(params)) {
@@ -12,7 +12,7 @@ async function request(path, { params, method = 'GET', body, signal } = {}) {
     }
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT);
+  const timer = setTimeout(() => controller.abort(), timeout);
   const abort = () => controller.abort();
   if (signal) signal.addEventListener('abort', abort, { once: true });
   let res;
@@ -123,6 +123,21 @@ export const api = {
   },
   alertsLog(days = 7) {
     return request('/alerts/log', { params: { days } });
+  },
+  previewAlert(body) {
+    return request('/alerts/preview', { method: 'POST', body });
+  },
+
+  // strategy tester (research over cached, delayed history; nothing executes)
+  backtest(body) {
+    // A cold 730-day fetch is slower than a quote; research calls get 60s.
+    return request('/backtest', { method: 'POST', body, timeout: 60000 });
+  },
+
+  // expression screener (bounded symbol list; the server evaluates completed bars)
+  screen(body) {
+    // Up to 25 cold symbols at ~0.7s each can exceed the 20s default.
+    return request('/screen', { method: 'POST', body, timeout: 60000 });
   },
 
   // paper trading (simulation over delayed quotes; no real orders)

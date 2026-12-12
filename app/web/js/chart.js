@@ -3,7 +3,12 @@
    Bollinger, VWAP, RSI, MACD, compare overlay, drawings, crosshair, zoom/pan. */
 
 import { clamp, fmtQuote, fmtSigned, fmtPct, fmtVolume } from './util.js';
-import { sma, ema, bollinger, vwap as computeVwap, rsi, macd, heikinAshi } from './indicators.js';
+import { heikinAshi } from './indicators.js';
+import { layoutPanes } from './studies/layout.js';
+import { buildBars, isNonTime } from './chart-types.js';
+import { visibleBars } from './replay.js';
+import { paneStudies, overlayStudies, computeCache, seriesOf } from './studies/registry.js';
+import { newDrawingId } from './drawing-model.js';
 
 const C = {
   bg0: '#070b08',
@@ -34,6 +39,19 @@ const C = {
   compare2: '#c79bff',
   draw: '#e7c777',
   crosshair: 'rgba(242,245,239,0.32)',
+  channel: '#63c795',
+  channelFill: 'rgba(99,199,149,0.045)',
+  cloudFill: 'rgba(127,208,245,0.055)',
+  ichimokuA: '#7fd0f5',
+  ichimokuB: '#e2695f',
+  psar: '#d8b25a',
+  stochK: '#7fd0f5',
+  stochD: '#e2a03f',
+  adx: '#c79bff',
+  cci: '#c79bff',
+  wpr: '#d8b25a',
+  obv: '#7fd0f5',
+  mfi: '#63c795',
 };
 
 const TF_FMT = {
@@ -89,7 +107,9 @@ export class Chart {
     this.tipEl = tipEl;
     this.opts = opts;
     this.ctx = canvas.getContext('2d');
-    this.data = [];
+    this.source = []; // time series as fetched; `data` is the active bar space
+    this.data = []; // bars the engine draws: source, or synthetic for non-time types
+    this.chartParams = {}; // optional overrides for renko/range/pf sizing
     this.meta = { symbol: '', tf: '1d', adjusted: true, stale: false };
     this.type = 'candles';
     this.indicators = {};
@@ -98,11 +118,15 @@ export class Chart {
     this.compare2 = null;
     this.tool = 'cursor';
     this.drawings = [];
+    this.magnet = false;
+    this.selectedId = null;
+    this._pending = null; // staged multi-click drawing (channel, pitchfork)
     this.printDrawings = [];
     this.position = null; // {qty, avgCost, takeProfit, stopLoss, marketValue, pnl}
     this.draft = null;
     this.measure = null;
     this.hoverIndex = null;
+    this.replay = null; // active replay clock, or null; see setReplay
     this.pointer = null;
     this.drag = null;
     this.pointers = new Map();
@@ -114,6 +138,9 @@ export class Chart {
     this.onDrawingsChange = opts.onDrawingsChange || (() => {});
     this.onToolChange = opts.onToolChange || (() => {});
     this.onStatus = opts.onStatus || (() => {});
+    this.onReplaySeek = opts.onReplaySeek || null;
+    this.onDrawingPick = opts.onDrawingPick || null;
+    this._labelBoxes = [];
     this.indicatorCache = null;
     this._bind();
     this._observe();
@@ -127,13 +154,33 @@ export class Chart {
   _fmtPrice(value, digits = 2) { return fmtQuote(value, this.meta.currency, digits); }
 
   setData(candles, meta = {}, { fit = true } = {}) {
-    this.data = Array.isArray(candles) ? candles : [];
+    this.source = Array.isArray(candles) ? candles : [];
+    this._rebuild();
     this.meta = { ...this.meta, ...meta };
     this.indicatorCache = null;
     this._ephemeral = null;
     this.draft = null;
     this.hoverIndex = null;
     if (fit) this.fit();
+    this.dirty = true;
+  }
+
+  /**
+   * Arm, update or clear replay.
+   *
+   * The full series stays in `source`; `data` is rebuilt from the bars up to
+   * the cursor, so indicators, the price scale, drawings and the legend can
+   * only ever see the past. The viewport stays anchored to the replay head and
+   * keeps the current zoom level.
+   */
+  setReplay(state) {
+    this.replay = state?.active ? { ...state } : null;
+    this._rebuild();
+    this.offset = 0;
+    // The zoom level is deliberately untouched: at the start of a replay the
+    // head sits at the left edge and the chart fills in as it advances.
+    this.visible = Math.max(15, this.visible);
+    this.hoverIndex = null;
     this.dirty = true;
   }
 
@@ -150,13 +197,69 @@ export class Chart {
 
   clearCompare() { this.compare = null; this.compare2 = null; this.dirty = true; }
 
-  setType(type) { this.type = type; this.indicatorCache = null; this.dirty = true; }
+  /**
+   * Switch chart type. Non-time types rebuild the bar space from the source
+   * series, so the number of drawable bars changes and the view refits.
+   */
+  setType(type) {
+    this.type = type;
+    this._rebuild();
+    this.fit();
+    this.dirty = true;
+  }
+
+  /** Sizing overrides for synthetic chart types, e.g. { renko: 2 }. */
+  setChartParams(params) {
+    this.chartParams = { ...this.chartParams, ...params };
+    this._rebuild();
+    this.fit();
+    this.dirty = true;
+  }
+
+  /** Rebuild the drawable bar space; invalidates every computed study. */
+  _rebuild() {
+    // Replay slices here rather than at the renderer, so every downstream
+    // consumer (studies, axis, drawings) inherits the same cutoff.
+    this.data = buildBars(this.type, visibleBars(this.source, this.replay), this.chartParams);
+    this.indicatorCache = null;
+    this._ephemeral = null;
+  }
 
   setIndicators(indicators) { this.indicators = { ...indicators }; this.indicatorCache = null; this.dirty = true; }
 
   setLog(on) { this.log = !!on; this.dirty = true; }
 
-  setDrawings(list) { this.drawings = Array.isArray(list) ? list.slice() : []; this.dirty = true; }
+  setDrawings(list) {
+    this.drawings = Array.isArray(list) ? list.slice() : [];
+    if (this.selectedId && !this.drawings.some((d) => d.id === this.selectedId)) {
+      this.selectedId = null;
+    }
+    this.dirty = true;
+  }
+
+  /** Snap new anchors to the nearest open/high/low/close of the hovered bar. */
+  setMagnet(on) { this.magnet = !!on; this.dirty = true; }
+
+  selectDrawing(id) { this.selectedId = id || null; this.dirty = true; }
+
+  updateDrawing(id, patch) {
+    const previous = this.drawings;
+    const next = previous.map((drawing) => (
+      drawing.id === id ? { ...drawing, ...patch } : drawing
+    ));
+    this.drawings = next;
+    this.onDrawingsChange(next, previous);
+    this.dirty = true;
+  }
+
+  removeDrawing(id) {
+    const previous = this.drawings;
+    const next = previous.filter((drawing) => drawing.id !== id);
+    if (next.length === previous.length) return;
+    this.drawings = next;
+    this.onDrawingsChange(next, previous);
+    this.dirty = true;
+  }
 
   // Paper position overlay: entry, take-profit and stop-loss price lines.
   setPosition(position) {
@@ -168,6 +271,7 @@ export class Chart {
     this.tool = tool;
     this.draft = null;
     this.measure = null;
+    this._pending = null;
     this.canvas.style.cursor = tool === 'cursor' ? 'crosshair' : 'crosshair';
     this.onToolChange(tool);
     this.dirty = true;
@@ -176,7 +280,12 @@ export class Chart {
   fit() {
     const len = this.data.length;
     if (!len) { this.visible = 1; this.offset = 0; return; }
-    const prefer = ['1d', '1w', '1M'].includes(this.meta.tf) ? 180 : 120;
+    // Synthetic bar spaces have no time meaning, so a time-based bar count is
+    // arbitrary. Fewer bars keep bricks and Kagi lines wide enough to read;
+    // range bars are price-uniform and look right at a normal density.
+    const prefer = isNonTime(this.type)
+      ? (this.type === 'range' ? 150 : 80)
+      : (['1d', '1w', '1M'].includes(this.meta.tf) ? 180 : 120);
     this.visible = Math.min(len, prefer);
     this.offset = 0;
     this.dirty = true;
@@ -282,23 +391,10 @@ export class Chart {
   _layout() {
     const W = this.cssW || 600;
     const H = this.cssH || 400;
-    const left = 8;
-    const right = W - 66;
-    const top = 30;
-    const bottom = H - 22;
-    const gap = 8;
-    let cursor = bottom;
-    const pane = (ratio, min) => {
-      const h = Math.max(min, Math.round((bottom - top) * ratio));
-      const rect = { top: cursor - h, bottom: cursor };
-      cursor -= h + gap;
-      return rect;
-    };
-    const macdPane = this.indicators.macd ? pane(0.16, 62) : null;
-    const rsiPane = this.indicators.rsi ? pane(0.15, 58) : null;
-    const volPane = this.indicators.volume === false ? null : pane(0.12, 40);
-    const main = { top, bottom: cursor + gap - 4 };
-    return { W, H, left, right, top, bottom, main, volPane, rsiPane, macdPane, plotW: right - left };
+    const L = layoutPanes({ width: W, height: H, panes: paneStudies(this.indicators) });
+    // Active pane descriptors, reused by the draw loop and the legend.
+    this.panes = paneStudies(this.indicators);
+    return L;
   }
 
   _visibleSlice() {
@@ -313,19 +409,12 @@ export class Chart {
   }
 
   _prepare() {
-    const candles = this.type === 'heikin' ? heikinAshi(this.data) : this.data;
+    // Heikin Ashi is a bar transform, not a chart type: it stays on the source
+    // series. Non-time bars are already synthetic and must not be smoothed.
+    const candles = this.type === 'heikin' && !isNonTime(this.type) ? heikinAshi(this.data) : this.data;
     const closes = candles.map((c) => c.close);
     if (!this.indicatorCache) {
-      const ind = this.indicators;
-      const cache = { closes };
-      if (ind.sma20) cache.sma20 = sma(closes, 20);
-      if (ind.sma50) cache.sma50 = sma(closes, 50);
-      if (ind.ema21) cache.ema21 = ema(closes, 21);
-      if (ind.bb) cache.bb = bollinger(closes, 20, 2);
-      if (ind.vwap) cache.vwap = computeVwap(candles);
-      if (ind.rsi) cache.rsi = rsi(closes, 14);
-      if (ind.macd) cache.macd = macd(closes);
-      this.indicatorCache = cache;
+      this.indicatorCache = computeCache(this.indicators, { candles, closes });
     }
     return { candles, cache: this.indicatorCache };
   }
@@ -398,33 +487,38 @@ export class Chart {
 
     this._grid(ctx, L, lo, hi, start, end, y, x);
 
-    // volume pane
-    if (L.volPane) this._volume(ctx, L.volPane, candles, start, end, x, barW);
+    // volume pane (drawn under the series, as before)
+    if (L.panes.volume) this._volume(ctx, L.panes.volume, candles, start, end, x, barW);
 
     // price series
     this._series(ctx, L.main, candles, start, end, x, y, barW);
 
-    // overlays
-    if (cache.bb) {
-      this._band(ctx, cache.bb.upper, cache.bb.lower, start, end, x, y, L.main);
-      this._line(ctx, cache.bb.mid, start, end, x, y, hexA(C.gold, 0.4), 1, [3, 3]);
+    // registry overlays, in declaration order
+    for (const study of overlayStudies(this.indicators)) {
+      const value = cache[study.id];
+      if (value == null) continue;
+      if (study.band) {
+        this._band(ctx, value[study.band[0]], value[study.band[1]], start, end, x, y, C[study.bandColor ?? 'bbFill']);
+      }
+      for (const { values, color, alpha, width, dash, style } of seriesOf(study, value)) {
+        if (!values) continue;
+        const stroke = alpha ? hexA(C[color], alpha) : C[color];
+        if (style === 'dots') this._dots(ctx, values, start, end, x, y, stroke);
+        else this._line(ctx, values, start, end, x, y, stroke, width, dash);
+      }
     }
-    if (cache.bb) {
-      this._line(ctx, cache.bb.upper, start, end, x, y, C.bb, 1);
-      this._line(ctx, cache.bb.lower, start, end, x, y, C.bb, 1);
-    }
-    if (cache.sma20) this._line(ctx, cache.sma20, start, end, x, y, C.sma20, 1.4);
-    if (cache.sma50) this._line(ctx, cache.sma50, start, end, x, y, C.sma50, 1.4);
-    if (cache.ema21) this._line(ctx, cache.ema21, start, end, x, y, C.ema21, 1.3);
-    if (cache.vwap) this._line(ctx, cache.vwap, start, end, x, y, C.vwap, 1.2, [5, 4]);
 
     // compare overlays
     if (this.compare) this._compareLine(ctx, this.compare, candles, start, end, x, y, C.compare);
     if (this.compare2) this._compareLine(ctx, this.compare2, candles, start, end, x, y, C.compare2);
 
-    // RSI / MACD
-    if (L.rsiPane && cache.rsi) this._rsiPane(ctx, L, cache.rsi, start, end, x, barW);
-    if (L.macdPane && cache.macd) this._macdPane(ctx, L, cache.macd, start, end, x, barW);
+    // remaining study panes (RSI, MACD, and anything registered later)
+    for (const study of this.panes) {
+      if (study.id === 'volume') continue;
+      const rect = L.panes[study.id];
+      if (!rect) continue;
+      this._studyPane(ctx, L, rect, study, cache[study.id], start, end, x, barW);
+    }
 
     // last price marker
     const last = candles[candles.length - 1];
@@ -437,6 +531,9 @@ export class Chart {
 
     // drawings
     this._drawings(ctx, L, x, y, start, end, candles);
+
+    // replay head: a dashed edge where the known history stops
+    if (this.replay?.active) this._replayCursor(ctx, L, x);
 
     // crosshair + tooltip
     if (this.pointer && !this.drag && this.hoverIndex != null) {
@@ -469,6 +566,11 @@ export class Chart {
     const count = Math.max(2, Math.min(7, Math.floor(L.plotW / 130)));
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
+    // The floating drawing rail (.draw-rail) overlays the left edge of the
+    // plot, so the first tick, which is left-aligned at the plot edge, would be
+    // painted underneath it. Push it clear of the rail.
+    const RAIL_INSET = 48;
+    let lastLabelX = -Infinity;
     for (let i = 0; i <= count; i += 1) {
       const idx = start + Math.round(((end - start - 1) * i) / count);
       if (idx >= this.data.length) continue;
@@ -476,28 +578,31 @@ export class Chart {
       ctx.strokeStyle = C.grid;
       ctx.beginPath();
       ctx.moveTo(px, L.main.top);
-      ctx.lineTo(px, L.volPane ? L.volPane.bottom : L.main.bottom);
+      ctx.lineTo(px, L.panes.volume ? L.panes.volume.bottom : L.main.bottom);
       ctx.stroke();
       const stamp = this._fmtAxis(this.data[idx].ts);
-      // The first tick sits on the plot edge; centre-aligning it clips the text.
       const first = i === 0;
+      const labelX = first ? Math.max(L.left + 2, RAIL_INSET) : px;
+      // The first tick sits on the plot edge; centre-aligning it clips the text.
       ctx.textAlign = first ? 'left' : 'center';
       ctx.fillStyle = C.axis;
-      ctx.fillText(stamp, first ? L.left + 2 : px, (L.volPane ? L.volPane.bottom : L.main.bottom) + 7);
+      if (labelX - lastLabelX < 24) continue;
+      lastLabelX = labelX;
+      ctx.fillText(stamp, labelX, (L.panes.volume ? L.panes.volume.bottom : L.main.bottom) + 7);
     }
     // pane borders
     ctx.strokeStyle = C.grid;
     ctx.textAlign = 'left';
-    if (L.volPane) {
+    if (L.panes.volume) {
       ctx.strokeStyle = 'rgba(255,255,255,0.055)';
-      ctx.beginPath(); ctx.moveTo(L.left, L.volPane.top - 4); ctx.lineTo(L.right, L.volPane.top - 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(L.left, L.panes.volume.top - 4); ctx.lineTo(L.right, L.panes.volume.top - 4); ctx.stroke();
       ctx.fillStyle = C.axis;
       ctx.font = '9px Inter, sans-serif';
-      ctx.fillText('Volume', L.left + 2, L.volPane.top + 8);
+      ctx.fillText('Volume', L.left + 2, L.panes.volume.top + 8);
     }
-    if (L.rsiPane) {
+    if (L.panes.rsi) {
       ctx.strokeStyle = 'rgba(255,255,255,0.055)';
-      ctx.beginPath(); ctx.moveTo(L.left, L.rsiPane.top - 4); ctx.lineTo(L.right, L.rsiPane.top - 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(L.left, L.panes.rsi.top - 4); ctx.lineTo(L.right, L.panes.rsi.top - 4); ctx.stroke();
     }
     ctx.restore();
   }
@@ -518,7 +623,22 @@ export class Chart {
     if (this.visible > 700 && ET_MONTH.format(d) === 'Jan') {
       return ET_MONTH_YEAR.format(d);
     }
+    // Synthetic bar spaces (Renko, Kagi, P&F) compress years onto one screen,
+    // where a bare month/day looks like it is going backwards. Same for any
+    // window wide enough to cross New Year.
+    if (isNonTime(this.type) || this._axisYearSpan() > 1) {
+      return `${ET_MONTH_DAY.format(d)} '${ET_YEAR2.format(d)}`;
+    }
     return ET_MONTH_DAY.format(d);
+  }
+
+  /** Number of calendar years the visible bars touch; 1 when unknown. */
+  _axisYearSpan() {
+    const { start, end } = this._visibleSlice();
+    const first = this.data[start];
+    const last = this.data[Math.max(start, end - 1)];
+    if (!first || !last) return 1;
+    return new Date(last.ts).getFullYear() - new Date(first.ts).getFullYear() + 1;
   }
 
   _volume(ctx, pane, candles, start, end, x, barW) {
@@ -540,6 +660,10 @@ export class Chart {
 
   _series(ctx, pane, candles, start, end, x, y, barW) {
     const type = this.type;
+    if (type === 'renko') return this._renko(ctx, candles, start, end, x, y, barW);
+    if (type === 'linebreak') return this._lineBreak(ctx, candles, start, end, x, y, barW);
+    if (type === 'kagi') return this._kagi(ctx, candles, start, end, x, y, barW);
+    if (type === 'pf') return this._pointFigure(ctx, candles, start, end, x, y, barW);
     if (type === 'line') {
       this._line(ctx, candles.map((c) => c.close), start, end, x, y, C.gold, 1.6);
       return;
@@ -629,7 +753,7 @@ export class Chart {
     ctx.restore();
   }
 
-  _band(ctx, upper, lower, start, end, x, y, pane) {
+  _band(ctx, upper, lower, start, end, x, y, fill = C.bbFill) {
     ctx.save();
     ctx.beginPath();
     let started = false;
@@ -643,8 +767,155 @@ export class Chart {
       ctx.lineTo(x(i), y(lower[i]));
     }
     ctx.closePath();
-    ctx.fillStyle = C.bbFill;
+    ctx.fillStyle = fill;
     ctx.fill();
+    ctx.restore();
+  }
+
+  /** Scatter plot, used by Parabolic SAR and future point studies. */
+  _dots(ctx, values, start, end, x, y, color, radius = 1.8) {
+    if (!values) return;
+    ctx.save();
+    ctx.fillStyle = color;
+    for (let i = start; i < end; i += 1) {
+      const v = values[i];
+      if (v == null || !Number.isFinite(v)) continue;
+      ctx.beginPath();
+      ctx.arc(x(i), y(v), radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /* ------------------------------------------------- non-time chart renderers */
+
+  /** Renko bricks: body only, no wick, outline plus a faint fill. */
+  _renko(ctx, candles, start, end, x, y, barW) {
+    const bw = Math.max(1, Math.min(barW * 0.9, 26));
+    for (let i = start; i < end; i += 1) {
+      const c = candles[i];
+      if (!c) continue;
+      const up = c.close >= c.open;
+      const top = y(Math.max(c.open, c.close));
+      const bottom = y(Math.min(c.open, c.close));
+      const h = Math.max(1, bottom - top);
+      const left = x(i) - bw / 2;
+      ctx.fillStyle = up ? 'rgba(78,195,138,0.10)' : 'rgba(226,105,95,0.10)';
+      ctx.fillRect(left, top, bw, h);
+      ctx.strokeStyle = up ? C.up : C.down;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, bw - 1), Math.max(1, h - 1));
+    }
+  }
+
+  /** N-line break: one thick vertical column per swing, with an open tick. */
+  _lineBreak(ctx, candles, start, end, x, y, barW) {
+    const bw = Math.max(1, barW * 0.5);
+    for (let i = start; i < end; i += 1) {
+      const c = candles[i];
+      if (!c) continue;
+      const up = c.dir > 0;
+      const cx = x(i);
+      ctx.strokeStyle = up ? C.up : C.down;
+      ctx.lineWidth = Math.max(1.6, Math.min(3, barW * 0.22));
+      ctx.beginPath();
+      ctx.moveTo(cx, y(c.high));
+      ctx.lineTo(cx, y(c.low));
+      ctx.stroke();
+      // Opening tick points back toward the previous column.
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx, y(c.open));
+      ctx.lineTo(cx - bw, y(c.open));
+      ctx.stroke();
+    }
+  }
+
+  /** Kagi: alternating thick/thin vertical lines joined at the turning price. */
+  _kagi(ctx, candles, start, end, x, y, barW) {
+    ctx.save();
+    ctx.lineCap = 'butt';
+    for (let i = start; i < end; i += 1) {
+      const c = candles[i];
+      if (!c) continue;
+      const up = c.dir > 0;
+      ctx.strokeStyle = up ? C.up : C.down;
+      ctx.lineWidth = up ? 2.2 : 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x(i), y(c.open));
+      ctx.lineTo(x(i), y(c.close));
+      ctx.stroke();
+      // Horizontal join to the previous line at the turning price.
+      if (i > start) {
+        const prev = candles[i - 1];
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(x(i - 1), y(prev.close));
+        ctx.lineTo(x(i), y(c.open));
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** Point & figure: X columns for rising, O columns for falling. */
+  _pointFigure(ctx, candles, start, end, x, y, barW) {
+    const bw = Math.max(2, Math.min(barW * 0.78, 20));
+    for (let i = start; i < end; i += 1) {
+      const c = candles[i];
+      if (!c) continue;
+      const box = c.box || 1;
+      const col = x(i);
+      const from = Math.min(c.from, c.to);
+      const to = Math.max(c.from, c.to);
+      ctx.strokeStyle = c.dir > 0 ? C.up : C.down;
+      ctx.lineWidth = 1.2;
+      for (let k = from; k <= to; k += 1) {
+        const top = y((k + 1) * box);
+        const bottom = y(k * box);
+        const midY = (top + bottom) / 2;
+        const halfX = bw / 2;
+        const halfY = Math.max(1, (bottom - top) / 2 - 1);
+        ctx.beginPath();
+        if (c.dir > 0) {
+          ctx.moveTo(col - halfX, midY - halfY);
+          ctx.lineTo(col + halfX, midY + halfY);
+          ctx.moveTo(col + halfX, midY - halfY);
+          ctx.lineTo(col - halfX, midY + halfY);
+        } else {
+          ctx.ellipse(col, midY, halfX, halfY, 0, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+      }
+    }
+  }
+
+  /** Dashed edge plus a REPLAY tag at the last known bar. */
+  _replayCursor(ctx, L, x) {
+    const last = this.data.length - 1;
+    if (last < 0) return;
+    const px = Math.round(x(last)) + 0.5;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(216,178,90,0.55)';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(px, L.main.top);
+    ctx.lineTo(px, L.main.bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const label = 'REPLAY';
+    ctx.font = '9px "SF Mono", ui-monospace, monospace';
+    const w = Math.round(ctx.measureText(label).width) + 10;
+    // Bottom of the price pane and left of the cursor: the top-right corner is
+    // already claimed by the last-price marker, and the legend owns top-left.
+    const bx = Math.max(L.left + 3, px - w - 6);
+    const by = L.main.bottom - 19;
+    ctx.fillStyle = 'rgba(216,178,90,0.92)';
+    ctx.fillRect(bx, by, w, 15);
+    ctx.fillStyle = '#070b08';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + w / 2, by + 7.5);
     ctx.restore();
   }
 
@@ -661,8 +932,91 @@ export class Chart {
     this._line(ctx, points, start, end, x, y, color, 1.3, [4, 3]);
   }
 
-  _rsiPane(ctx, L, values, start, end, x, barW) {
-    const pane = L.rsiPane;
+  /** Dispatch a pane study to its renderer. */
+  _studyPane(ctx, L, rect, study, value, start, end, x, barW) {
+    if (value == null) return;
+    switch (study.paint) {
+      case 'rsi':
+        this._rsiPane(ctx, L, rect, value, start, end, x, barW, study);
+        break;
+      case 'macd':
+        this._macdPane(ctx, L, rect, value, start, end, x, barW, study);
+        break;
+      case 'line':
+      default:
+        this._linePane(ctx, L, rect, study, value, start, end, x, barW);
+        break;
+    }
+  }
+
+  /**
+   * Generic pane renderer: plots, levels, optional zero line and histogram.
+   * New separate-pane studies use this so they need no draw code.
+   */
+  _linePane(ctx, L, rect, study, value, start, end, x, barW) {
+    const series = seriesOf(study, value);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const { values } of series) {
+      if (!values) continue;
+      for (let i = start; i < end; i += 1) {
+        const v = values[i];
+        if (v == null) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    for (const level of study.levels ?? []) {
+      if (level < lo) lo = level;
+      if (level > hi) hi = level;
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+    if (lo === hi) { lo -= 1; hi += 1; }
+    const pad = (hi - lo) * 0.06;
+    lo -= pad; hi += pad;
+
+    const py = (v) => rect.top + ((hi - v) / (hi - lo)) * (rect.bottom - rect.top - 6) + 3;
+    ctx.save();
+
+    for (const level of study.levels ?? []) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.setLineDash([2, 4]);
+      ctx.beginPath();
+      ctx.moveTo(L.left, py(level));
+      ctx.lineTo(L.right, py(level));
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    if (study.histogram) {
+      const key = study.histogram;
+      const values = series.find((s) => s.key === key)?.values ?? value?.[key];
+      const zero = py(0);
+      const bw = Math.max(1, Math.min(barW * 0.5, 8));
+      if (values) {
+        for (let i = start; i < end; i += 1) {
+          const v = values[i];
+          if (v == null) continue;
+          ctx.fillStyle = v >= 0 ? 'rgba(78,195,138,0.45)' : 'rgba(226,105,95,0.42)';
+          const top = Math.min(py(v), zero);
+          ctx.fillRect(x(i) - bw / 2, top, bw, Math.max(1, Math.abs(py(v) - zero)));
+        }
+      }
+    }
+
+    for (const { values, color, alpha, width, dash } of series) {
+      if (!values) continue;
+      this._line(ctx, values, start, end, x, py, alpha ? hexA(C[color], alpha) : C[color], width, dash);
+    }
+
+    ctx.fillStyle = C.axis;
+    ctx.font = '9px Inter, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(study.label ?? study.id, L.left + 2, rect.top + 8);
+    ctx.restore();
+  }
+
+  _rsiPane(ctx, L, pane, values, start, end, x, barW, study = {}) {
     const py = (v) => pane.top + ((100 - v) / 100) * (pane.bottom - pane.top - 6) + 2;
     ctx.save();
     ctx.fillStyle = 'rgba(216,178,90,0.05)';
@@ -689,7 +1043,7 @@ export class Chart {
     ctx.fillStyle = C.axis;
     ctx.font = '9px Inter, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('RSI 14', L.left + 2, pane.top + 8);
+    ctx.fillText(study.label ?? 'RSI 14', L.left + 2, pane.top + 8);
     ctx.fillStyle = C.muted;
     ctx.textAlign = 'left';
     ctx.font = '9px "SF Mono", monospace';
@@ -698,8 +1052,7 @@ export class Chart {
     ctx.restore();
   }
 
-  _macdPane(ctx, L, data, start, end, x, barW) {
-    const pane = L.macdPane;
+  _macdPane(ctx, L, pane, data, start, end, x, barW, study = {}) {
     let lo = 0; let hi = 0;
     for (let i = start; i < end; i += 1) {
       for (const key of ['macd', 'signal', 'hist']) {
@@ -727,7 +1080,7 @@ export class Chart {
     ctx.fillStyle = C.axis;
     ctx.font = '9px Inter, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('MACD 12 26 9', L.left + 2, pane.top + 8);
+    ctx.fillText(study.label ?? 'MACD 12 26 9', L.left + 2, pane.top + 8);
     ctx.restore();
   }
 
@@ -769,7 +1122,7 @@ export class Chart {
     ctx.setLineDash([3, 4]);
     ctx.beginPath();
     ctx.moveTo(px, L.main.top);
-    ctx.lineTo(px, L.volPane ? L.volPane.bottom : L.main.bottom);
+    ctx.lineTo(px, L.panes.volume ? L.panes.volume.bottom : L.main.bottom);
     ctx.moveTo(L.left, py);
     ctx.lineTo(L.right, py);
     ctx.stroke();
@@ -780,14 +1133,14 @@ export class Chart {
     ctx.font = '9.5px "SF Mono", monospace';
     const tw = ctx.measureText(stamp).width + 12;
     ctx.fillStyle = 'rgba(20,26,21,0.95)';
-    roundRect(ctx, px - tw / 2, (L.volPane ? L.volPane.bottom : L.main.bottom) + 3, tw, 15, 3);
+    roundRect(ctx, px - tw / 2, (L.panes.volume ? L.panes.volume.bottom : L.main.bottom) + 3, tw, 15, 3);
     ctx.fill();
     ctx.strokeStyle = 'rgba(216,178,90,0.3)';
     ctx.stroke();
     ctx.fillStyle = C.goldBright;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(stamp, px, (L.volPane ? L.volPane.bottom : L.main.bottom) + 11);
+    ctx.fillText(stamp, px, (L.panes.volume ? L.panes.volume.bottom : L.main.bottom) + 11);
 
     // price label
     const price = this._priceFromY(py, lo, hi);
@@ -939,13 +1292,16 @@ export class Chart {
 
   /* ---------------------------------------------------------------- drawings */
   _drawings(ctx, L, x, y, start, end, candles) {
+    this._labelBoxes = [];
     const all = [...this.drawings];
     if (this.draft) all.push(this.draft);
     if (this.measure) all.push(this.measure);
     if (this._ephemeral) all.push(this._ephemeral);
     for (const d of all) {
+      if (d && d.visible === false) continue;
       this._drawOne(ctx, L, d, x, y, candles);
     }
+    if (this._pending) this._drawPending(ctx, L, x, y, candles);
   }
 
   _tIndex(ts, candles = this.data) {
@@ -960,27 +1316,31 @@ export class Chart {
 
   _drawOne(ctx, L, d, x, y, candles) {
     if (!d) return;
+    const selected = !!d.id && d.id === this.selectedId;
+    const color = selected ? C.goldBright : C.draw;
     ctx.save();
-    ctx.strokeStyle = C.draw;
-    ctx.fillStyle = hexA(C.draw, 0.08);
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = hexA(color, selected ? 0.14 : 0.08);
+    ctx.lineWidth = selected ? 1.8 : 1.2;
     ctx.setLineDash([]);
+    // Geometry stays inside the plot; without this, long channels run over the axes.
+    ctx.beginPath();
+    ctx.rect(L.left, L.main.top, L.right - L.left, L.main.bottom - L.main.top);
+    ctx.clip();
+
     if (d.type === 'hline') {
       const py = clamp(y(d.p), L.main.top, L.main.bottom);
       ctx.beginPath();
       ctx.moveTo(L.left, py);
       ctx.lineTo(L.right, py);
       ctx.stroke();
-      this._drawLabel(ctx, L, d.p, py, this._fmtPrice(d.p));
+      this._drawLabel(ctx, L, d.p, py, this._fmtPrice(d.p), d);
     } else if (d.type === 'trend') {
       const i1 = this._tIndex(d.t1, candles); const i2 = this._tIndex(d.t2, candles);
       ctx.beginPath();
       ctx.moveTo(x(i1), y(d.p1));
       ctx.lineTo(x(i2), y(d.p2));
       ctx.stroke();
-      ctx.fillStyle = C.draw;
-      ctx.beginPath(); ctx.arc(x(i1), y(d.p1), 2.4, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(x(i2), y(d.p2), 2.4, 0, Math.PI * 2); ctx.fill();
     } else if (d.type === 'rect') {
       const i1 = this._tIndex(d.t1, candles); const i2 = this._tIndex(d.t2, candles);
       const px1 = x(Math.min(i1, i2)); const px2 = x(Math.max(i1, i2));
@@ -988,7 +1348,7 @@ export class Chart {
       ctx.fillRect(px1, py1, px2 - px1, py2 - py1);
       ctx.strokeRect(px1, py1, px2 - px1, py2 - py1);
       const chg = ((d.p2 - d.p1) / d.p1) * 100;
-      ctx.fillStyle = C.draw;
+      ctx.fillStyle = color;
       ctx.font = '10px "SF Mono", monospace';
       ctx.fillText(`${fmtPct(chg)}`, px1 + 5, py1 + 13);
     } else if (d.type === 'fib') {
@@ -1001,16 +1361,94 @@ export class Chart {
         const price = top - (top - bottom) * lv;
         const py = y(price);
         if (py < L.main.top || py > L.main.bottom) continue;
-        ctx.strokeStyle = lv === 0 || lv === 1 ? C.draw : hexA(C.draw, 0.5);
+        ctx.strokeStyle = lv === 0 || lv === 1 ? color : hexA(color, 0.5);
         ctx.setLineDash(lv === 0.5 ? [] : [3, 3]);
         ctx.beginPath();
         ctx.moveTo(px1, py);
         ctx.lineTo(px2, py);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = hexA(C.draw, 0.9);
+        ctx.fillStyle = hexA(color, 0.9);
         ctx.fillText(`${(lv * 100).toFixed(1)}%  ${this._fmtPrice(price)}`, px1 + 4, py - 3);
       }
+    } else if (d.type === 'channel') {
+      const i1 = this._tIndex(d.t1, candles);
+      const i2 = this._tIndex(d.t2, candles);
+      const i3 = this._tIndex(d.t3, candles);
+      const span = (i2 - i1) || 1;
+      const baseAt = (i) => d.p1 + (d.p2 - d.p1) * ((i - i1) / span);
+      const offset = d.p3 - baseAt(i3);
+      const px1 = x(i1); const px2 = x(i2);
+      const a1 = y(d.p1); const a2 = y(d.p2);
+      const b1 = y(d.p1 + offset); const b2 = y(d.p2 + offset);
+      ctx.fillStyle = hexA(color, selected ? 0.12 : 0.06);
+      ctx.beginPath();
+      ctx.moveTo(px1, a1); ctx.lineTo(px2, a2); ctx.lineTo(px2, b2); ctx.lineTo(px1, b1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.beginPath(); ctx.moveTo(px1, a1); ctx.lineTo(px2, a2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px1, b1); ctx.lineTo(px2, b2); ctx.stroke();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = hexA(color, 0.6);
+      ctx.beginPath(); ctx.moveTo(px2, a2); ctx.lineTo(px2, b2); ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (d.type === 'pitchfork') {
+      const i1 = this._tIndex(d.t1, candles);
+      const i2 = this._tIndex(d.t2, candles);
+      const i3 = this._tIndex(d.t3, candles);
+      const im = (i2 + i3) / 2;
+      const pm = (d.p2 + d.p3) / 2;
+      const slope = (pm - d.p1) / ((im - i1) || 1);
+      const iEnd = Math.max(i1, i2, i3) + Math.max(2, Math.round(Math.abs(i2 - i3) * 0.6));
+      const line = (fromIndex, fromPrice) => ({
+        x1: x(fromIndex), y1: y(fromPrice),
+        x2: x(iEnd), y2: y(fromPrice + slope * (iEnd - fromIndex)),
+      });
+      const median = line(i1, d.p1);
+      ctx.strokeStyle = color;
+      ctx.beginPath(); ctx.moveTo(median.x1, median.y1); ctx.lineTo(median.x2, median.y2); ctx.stroke();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = hexA(color, 0.65);
+      for (const [index, price] of [[i2, d.p2], [i3, d.p3]]) {
+        const edge = line(index, price);
+        ctx.beginPath(); ctx.moveTo(edge.x1, edge.y1); ctx.lineTo(edge.x2, edge.y2); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    } else if (d.type === 'brush') {
+      const points = d.points || [];
+      if (points.length >= 2) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = selected ? 2 : 1.5;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        points.forEach((point, index) => {
+          const px = x(this._tIndex(point.t, candles));
+          const py = y(point.p);
+          if (index === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+    } else if (d.type === 'text') {
+      const px = x(this._tIndex(d.t, candles));
+      const py = y(d.p);
+      const label = d.text || 'Text…';
+      ctx.font = '600 10px "SF Mono", monospace';
+      const w = ctx.measureText(label).width + 12;
+      const bx = clamp(px, L.left + 2, L.right - w - 2);
+      const by = clamp(py - 10, L.main.top + 2, L.main.bottom - 18);
+      this._labelBoxes.push({ x: bx, y: by, w, h: 16, price: d.p, drawing: d });
+      roundRect(ctx, bx, by, w, 16, 3);
+      ctx.fillStyle = selected ? 'rgba(216,178,90,0.9)' : 'rgba(216,178,90,0.16)';
+      ctx.fill();
+      ctx.strokeStyle = hexA(C.gold, 0.5);
+      ctx.stroke();
+      ctx.fillStyle = selected ? '#06110b' : C.goldBright;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + 6, by + 8);
     } else if (d.type === 'measure') {
       const i1 = this._tIndex(d.t1, candles); const i2 = this._tIndex(d.t2, candles);
       const px1 = x(i1); const px2 = x(i2);
@@ -1037,15 +1475,52 @@ export class Chart {
       ctx.textBaseline = 'middle';
       ctx.fillText(label, bx + 6, by + 9);
     }
+
+    if (selected) {
+      ctx.fillStyle = C.goldBright;
+      for (const anchor of drawingAnchors(d)) {
+        if (anchor.t == null) continue;
+        const px = x(this._tIndex(anchor.t, candles));
+        const py = y(anchor.p);
+        ctx.beginPath();
+        ctx.arc(px, py, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.restore();
   }
 
-  _drawLabel(ctx, L, price, py, text) {
+  /** First two clicks of a three-point tool, drawn as a guide. */
+  _drawPending(ctx, L, x, y, candles) {
+    const points = this._pending?.points || [];
+    if (!points.length) return;
+    ctx.save();
+    ctx.fillStyle = C.goldBright;
+    ctx.strokeStyle = hexA(C.gold, 0.8);
+    ctx.setLineDash([3, 3]);
+    if (points.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(x(this._tIndex(points[0].t, candles)), y(points[0].p));
+      ctx.lineTo(x(this._tIndex(points[1].t, candles)), y(points[1].p));
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(x(this._tIndex(point.t, candles)), y(point.p), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  _drawLabel(ctx, L, price, py, text, drawing = null) {
     ctx.save();
     ctx.font = '600 9.5px "SF Mono", monospace';
     const w = ctx.measureText(text).width + 10;
     const bx = L.right - w - 4;
     const by = clamp(py - 8, L.main.top + 1, L.main.bottom - 17);
+    // Remember the label for hit-testing: clicking it opens an alert.
+    this._labelBoxes.push({ x: bx, y: by, w, h: 15, price, drawing });
     ctx.fillStyle = 'rgba(216,178,90,0.16)';
     roundRect(ctx, bx, by, w, 15, 3);
     ctx.fill();
@@ -1076,6 +1551,124 @@ export class Chart {
     return this._priceFromY(py, this.priceRange.lo, this.priceRange.hi);
   }
 
+  /** Magnet snaps a new anchor to the nearest OHLC of the hovered bar. */
+  _snapPrice(idx, price) {
+    if (!this.magnet || idx == null || !this.scale) return price;
+    const candle = this.data[idx];
+    if (!candle) return price;
+    const y = this.scale.y;
+    const py = y(price);
+    let best = null;
+    let bestDist = 14;
+    for (const value of [candle.open, candle.high, candle.low, candle.close]) {
+      if (!Number.isFinite(value)) continue;
+      const dist = Math.abs(y(value) - py);
+      if (dist < bestDist) { bestDist = dist; best = value; }
+    }
+    return best == null ? price : best;
+  }
+
+  /** Pixel segments for a stored drawing, used by hit-testing and erasing. */
+  _segments(d) {
+    const { x, y } = this.scale;
+    const px = (ts) => x(this._tIndex(ts));
+    const out = [];
+    if (d.type === 'hline') {
+      out.push([this.layout.left, y(d.p), this.layout.right, y(d.p)]);
+    } else if (d.type === 'trend') {
+      out.push([px(d.t1), y(d.p1), px(d.t2), y(d.p2)]);
+    } else if (d.type === 'rect') {
+      const x1 = px(d.t1); const x2 = px(d.t2); const y1 = y(d.p1); const y2 = y(d.p2);
+      out.push([x1, y1, x2, y1], [x2, y1, x2, y2], [x2, y2, x1, y2], [x1, y2, x1, y1]);
+    } else if (d.type === 'fib') {
+      const x1 = Math.min(px(d.t1), px(d.t2));
+      const x2 = Math.max(px(d.t1), px(d.t2));
+      const top = Math.max(d.p1, d.p2);
+      const bottom = Math.min(d.p1, d.p2);
+      for (const lv of [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]) {
+        const py = y(top - (top - bottom) * lv);
+        out.push([x1, py, x2, py]);
+      }
+    } else if (d.type === 'channel') {
+      const i1 = this._tIndex(d.t1);
+      const i2 = this._tIndex(d.t2);
+      const i3 = this._tIndex(d.t3);
+      const span = (i2 - i1) || 1;
+      const baseAt = (i) => d.p1 + (d.p2 - d.p1) * ((i - i1) / span);
+      const offset = d.p3 - baseAt(i3);
+      out.push(
+        [x(i1), y(d.p1), x(i2), y(d.p2)],
+        [x(i1), y(d.p1 + offset), x(i2), y(d.p2 + offset)],
+      );
+    } else if (d.type === 'pitchfork') {
+      const i1 = this._tIndex(d.t1);
+      const i2 = this._tIndex(d.t2);
+      const i3 = this._tIndex(d.t3);
+      const im = (i2 + i3) / 2;
+      const pm = (d.p2 + d.p3) / 2;
+      const slope = (pm - d.p1) / ((im - i1) || 1);
+      const iEnd = Math.max(i1, i2, i3) + Math.max(2, Math.round(Math.abs(i2 - i3) * 0.6));
+      const line = (fromIndex, fromPrice) => [
+        x(fromIndex), y(fromPrice),
+        x(iEnd), y(fromPrice + slope * (iEnd - fromIndex)),
+      ];
+      out.push(line(i1, d.p1), line(i2, d.p2), line(i3, d.p3));
+    } else if (d.type === 'brush') {
+      const points = d.points || [];
+      for (let i = 1; i < points.length; i += 1) {
+        out.push([px(points[i - 1].t), y(points[i - 1].p), px(points[i].t), y(points[i].p)]);
+      }
+    }
+    return out;
+  }
+
+  _distanceTo(d, p) {
+    if (!this.scale || !d) return Infinity;
+    // Text is only grabbable through its badge, which is a label box.
+    if (d.type === 'text') return Infinity;
+    const { x, y } = this.scale;
+    if (d.type === 'rect') {
+      const x1 = x(this._tIndex(d.t1)); const x2 = x(this._tIndex(d.t2));
+      const y1 = y(d.p1); const y2 = y(d.p2);
+      if (p.x >= Math.min(x1, x2) && p.x <= Math.max(x1, x2)
+        && p.y >= Math.min(y1, y2) && p.y <= Math.max(y1, y2)) return 0;
+    }
+    let best = Infinity;
+    for (const [x1, y1, x2, y2] of this._segments(d)) {
+      best = Math.min(best, pointSegDist(p.x, p.y, x1, y1, x2, y2));
+    }
+    return best;
+  }
+
+  /** Drawing under the pointer: a label box first, then its geometry. */
+  _hitTest(p, tolerance = 8) {
+    if (!this.scale) return null;
+    for (const box of this._labelBoxes) {
+      if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) {
+        return box.drawing;
+      }
+    }
+    let best = null;
+    let bestDist = tolerance;
+    for (const d of this.drawings) {
+      if (!d || d.visible === false) continue;
+      const dist = this._distanceTo(d, p);
+      if (dist < bestDist) { bestDist = dist; best = d; }
+    }
+    return best;
+  }
+
+  _drawingAt(p) {
+    return this._hitTest(p);
+  }
+
+  cancelPending() {
+    this._pending = null;
+    this.draft = null;
+    this.measure = null;
+    this.dirty = true;
+  }
+
   _down(e) {
     this.canvas.focus({ preventScroll: true });
     const p = this._pos(e);
@@ -1088,20 +1681,72 @@ export class Chart {
     }
     this.canvas.setPointerCapture(e.pointerId);
     this.drag = { startX: p.x, startY: p.y, offset: this.offset, button: e.button };
+    // A click without movement seeks the replay cursor; a drag still pans.
+    this._tap = this.replay?.active && e.button === 0 ? { x: p.x, y: p.y } : null;
+
+    if (e.button === 0 && this.tool === 'cursor') {
+      const onLabel = this._labelBoxes.some((box) => (
+        p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h
+      ));
+      const picked = this._hitTest(p);
+      if (picked) {
+        this.selectDrawing(picked.id);
+        // A price label keeps its old meaning: offer an alert at that level.
+        if (onLabel && this.onDrawingPick) this.onDrawingPick(picked);
+        this.drag = null;
+        this._tap = null;
+        this.dirty = true;
+        return;
+      }
+      if (this.selectedId) { this.selectedId = null; this.dirty = true; }
+      return;
+    }
+
     if (this.tool !== 'cursor' && e.button === 0) {
       const idx = this._indexAt(p.x);
-      const price = this._priceAt(p.y);
-      if (idx == null || price == null) return;
+      const raw = this._priceAt(p.y);
+      if (idx == null || raw == null) return;
+      const ts = this.data[idx].ts;
+      const price = this._snapPrice(idx, raw);
+      const anchor = { t: ts, p: price };
+
       if (this.tool === 'hline') {
-        this._commitDrawing({ type: 'hline', p: price, t: this.data[idx].ts });
+        this._commitDrawing({ type: 'hline', p: price, t: ts });
         this.drag = null;
       } else if (this.tool === 'erase') {
         this._eraseAt(p);
         this.drag = null;
       } else if (this.tool === 'measure') {
-        this.measure = { type: 'measure', t1: this.data[idx].ts, p1: price, t2: this.data[idx].ts, p2: price };
+        this.measure = { type: 'measure', t1: ts, p1: price, t2: ts, p2: price };
+      } else if (this.tool === 'brush') {
+        this.draft = { type: 'brush', points: [anchor] };
+      } else if (this.tool === 'text') {
+        this.drag = null;
+        const place = (text) => {
+          if (text) this._commitDrawing({ type: 'text', t: ts, p: price, text: String(text).slice(0, 160) });
+        };
+        if (typeof this.opts.onTextRequest === 'function') this.opts.onTextRequest(anchor, place);
+        else place('Text');
+      } else if (this.tool === 'channel' || this.tool === 'pitchfork') {
+        this.drag = null;
+        const pending = this._pending && this._pending.type === this.tool
+          ? this._pending
+          : { type: this.tool, points: [] };
+        pending.points.push(anchor);
+        if (pending.points.length >= 3) {
+          const [a, b, c] = pending.points;
+          this._pending = null;
+          this._commitDrawing({
+            type: this.tool,
+            t1: a.t, p1: a.p,
+            t2: b.t, p2: b.p,
+            t3: c.t, p3: c.p,
+          });
+        } else {
+          this._pending = pending;
+        }
       } else {
-        this.draft = { type: this.tool, t1: this.data[idx].ts, p1: price, t2: this.data[idx].ts, p2: price };
+        this.draft = { type: this.tool, t1: ts, p1: price, t2: ts, p2: price };
       }
     }
     this.dirty = true;
@@ -1122,17 +1767,33 @@ export class Chart {
       return;
     }
     this.hoverIndex = this._indexAt(p.x);
+    if (this.tool === 'cursor') {
+      this.canvas.style.cursor = this._hitTest(p) ? 'pointer' : '';
+    }
     if (this.drag && this.tool === 'cursor' && this.pointers.size === 1) {
-      const { start, end, barW } = this.scale;
+      const { barW } = this.scale;
       const deltaBars = (this.drag.startX - p.x) / barW;
       const maxOffset = Math.max(0, this.data.length - Math.min(this.visible, this.data.length));
       this.offset = clamp(this.drag.offset + deltaBars, 0, maxOffset);
+    } else if (this.draft && this.draft.type === 'brush') {
+      const idx = this._indexAt(p.x);
+      const price = this._priceAt(p.y);
+      if (idx == null || price == null) { this.dirty = true; return; }
+      const points = this.draft.points;
+      const last = points[points.length - 1];
+      const snapped = this._snapPrice(idx, price);
+      const moved = Math.abs(this.scale.y(snapped) - this.scale.y(last.p)) >= 3
+        || this._tIndex(last.t) !== idx;
+      if (moved) {
+        points.push({ t: this.data[idx].ts, p: snapped });
+        if (points.length > 2000) points.shift();
+      }
     } else if (this.draft) {
       const idx = this._indexAt(p.x);
       const price = this._priceAt(p.y);
       if (idx != null && price != null) {
         this.draft.t2 = this.data[idx].ts;
-        this.draft.p2 = price;
+        this.draft.p2 = this._snapPrice(idx, price);
       }
     } else if (this.measure) {
       const idx = this._indexAt(p.x);
@@ -1149,9 +1810,13 @@ export class Chart {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinch = null;
     if (this.draft) {
-      const moved = this.draft.t1 !== this.draft.t2 || this.draft.p1 !== this.draft.p2;
-      if (moved) this._commitDrawing(this.draft);
+      const draft = this.draft;
       this.draft = null;
+      if (draft.type === 'brush') {
+        if ((draft.points || []).length >= 2) this._commitDrawing(draft);
+      } else if (draft.t1 !== draft.t2 || draft.p1 !== draft.p2) {
+        this._commitDrawing(draft);
+      }
     }
     if (this.measure) {
       const kept = { ...this.measure };
@@ -1162,6 +1827,15 @@ export class Chart {
           if (this._ephemeral === kept) this._ephemeral = null;
           this.dirty = true;
         }, 2800);
+      }
+    }
+    const tap = this._tap;
+    this._tap = null;
+    if (tap && this.replay?.active && this.onReplaySeek) {
+      const p = this._pos(e);
+      if (Math.abs(p.x - tap.x) < 4 && Math.abs(p.y - tap.y) < 4) {
+        const idx = this._indexAt(p.x);
+        if (idx != null) this.onReplaySeek(idx);
       }
     }
     this.drag = null;
@@ -1176,33 +1850,26 @@ export class Chart {
   }
 
   _commitDrawing(drawing) {
-    const next = [...this.drawings, drawing];
+    const previous = this.drawings;
+    const committed = {
+      id: newDrawingId(),
+      tf: this.meta?.tf || '',
+      scope: 'tf',
+      visible: true,
+      ...drawing,
+    };
+    const next = [...previous, committed];
     this.drawings = next;
-    this.onDrawingsChange(next);
+    this.selectedId = committed.id;
+    this.onDrawingsChange(next, previous);
     this.dirty = true;
+    return committed;
   }
 
   _eraseAt(p) {
-    if (!this.scale) return;
-    let bestIdx = -1; let bestDist = 14;
-    const { x, y } = this.scale;
-    this.drawings.forEach((d, idx) => {
-      let dist = Infinity;
-      if (d.type === 'hline') dist = Math.abs(y(d.p) - p.y);
-      else {
-        const i1 = this._tIndex(d.t1); const i2 = this._tIndex(d.t2);
-        dist = Math.min(
-          pointSegDist(p.x, p.y, x(i1), y(d.p1), x(i2), y(d.p2)),
-          d.type === 'trend' ? Infinity : Math.abs(p.x - x(i1)) < 8 && p.y > Math.min(y(d.p1), y(d.p2)) && p.y < Math.max(y(d.p1), y(d.p2)) ? 0 : Infinity,
-        );
-      }
-      if (dist < bestDist) { bestDist = dist; bestIdx = idx; }
-    });
-    if (bestIdx >= 0) {
-      const next = this.drawings.filter((_, i) => i !== bestIdx);
-      this.drawings = next;
-      this.onDrawingsChange(next);
-    }
+    const hit = this._hitTest(p, 16);
+    if (!hit) return;
+    this.removeDrawing(hit.id);
   }
 
   _wheel(e) {
@@ -1222,7 +1889,10 @@ export class Chart {
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); this.zoom(0.85); }
     else if (e.key === '-') { e.preventDefault(); this.zoom(1.18); }
     else if (e.key === 'Home' || e.key === '0') { e.preventDefault(); this.fit(); }
-    else if (e.key === 'Escape') { this.setTool('cursor'); }
+    else if (e.key === 'Escape') {
+      if (this._pending || this.draft) this.cancelPending();
+      else this.setTool('cursor');
+    }
     else return;
     this.dirty = true;
   }
@@ -1245,6 +1915,21 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.lineTo(x, y + r);
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
+}
+
+/** Points a selected drawing shows handles at. Hlines have none on the time axis. */
+function drawingAnchors(d) {
+  if (!d) return [];
+  if (d.type === 'hline') return [{ t: null, p: d.p }];
+  if (d.type === 'brush') {
+    const points = d.points || [];
+    return points.length ? [points[0], points[points.length - 1]] : [];
+  }
+  const out = [];
+  for (const n of [1, 2, 3]) {
+    if (d[`t${n}`] != null && d[`p${n}`] != null) out.push({ t: d[`t${n}`], p: d[`p${n}`] });
+  }
+  return out;
 }
 
 function pointSegDist(px, py, x1, y1, x2, y2) {

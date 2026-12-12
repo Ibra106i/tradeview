@@ -2,8 +2,11 @@
 
 import { storage, saveStorage } from './util.js';
 import { api } from './api.js';
+import {
+  mergeDrawingView, migrateLegacyDrawings, normalizeDrawingList, scopedDrawings,
+} from './drawing-model.js';
 
-const PERSIST_KEYS = ['symbol', 'tf', 'chartType', 'indicators', 'adjust', 'log', 'settings', 'compare'];
+const PERSIST_KEYS = ['symbol', 'tf', 'chartType', 'indicators', 'adjust', 'log', 'settings', 'compare', 'layout', 'panes', 'activePane'];
 
 const DEFAULT_INDICATORS = {
   sma20: true,
@@ -30,6 +33,9 @@ export const state = {
   name: saved.name || 'Apple Inc.',
   tf: saved.tf || saved.settings?.defaultTf || '1d',
   chartType: saved.chartType || 'candles',
+  layout: saved.layout || '1',
+  panes: Array.isArray(saved.panes) ? saved.panes : [],
+  activePane: Number.isInteger(saved.activePane) ? saved.activePane : 0,
   indicators: { ...DEFAULT_INDICATORS, ...(saved.indicators || {}) },
   adjust: saved.adjust !== false,
   log: !!saved.log,
@@ -67,24 +73,51 @@ export function persist() {
 }
 
 /* ---------------------------------------------------------------- drawings */
-function drawingKey(symbol = state.symbol, tf = state.tf) {
-  return `${symbol}|${tf}|${state.adjust ? 'adj' : 'raw'}`;
+/* One list per symbol and adjustment mode. Each drawing carries its home
+   timeframe and a scope: `tf` (default) or `all`. The chart sees a filtered
+   view, so a shared drawing appears on every timeframe while still being stored
+   once. The first read migrates the old `symbol|tf|adj` keys in place. */
+const DRAWINGS_STORE = 'drawings.v2';
+const LEGACY_DRAWINGS_STORE = 'drawings';
+
+function seriesKey(symbol = state.symbol) {
+  return `${symbol}|${state.adjust ? 'adj' : 'raw'}`;
 }
 
+function readStore() {
+  const current = storage(DRAWINGS_STORE, null);
+  if (current && typeof current === 'object') return current;
+  const migrated = migrateLegacyDrawings(storage(LEGACY_DRAWINGS_STORE, {}));
+  saveStorage(DRAWINGS_STORE, migrated);
+  return migrated;
+}
+
+/** The list the chart for `tf` may draw: its own timeframe plus shared ones. */
 export function getDrawings(symbol = state.symbol, tf = state.tf) {
-  const all = storage('drawings', {});
-  return all[drawingKey(symbol, tf)] || [];
+  const all = readStore();
+  // Normalize on read as well as write: a hand-edited or half-written store
+  // must not reach the renderer.
+  return scopedDrawings(normalizeDrawingList(all[seriesKey(symbol)] || []), tf);
 }
 
+/** Fold this timeframe's edited view back into the per-symbol list. */
 export function saveDrawings(list, symbol = state.symbol, tf = state.tf) {
-  const all = storage('drawings', {});
-  if (!list || list.length === 0) delete all[drawingKey(symbol, tf)];
-  else all[drawingKey(symbol, tf)] = list;
-  saveStorage('drawings', all);
+  const all = readStore();
+  const key = seriesKey(symbol);
+  const next = mergeDrawingView(all[key] || [], list || [], tf);
+  if (next.length === 0) delete all[key];
+  else all[key] = next;
+  saveStorage(DRAWINGS_STORE, all);
+}
+
+/** Every drawing for a symbol, across timeframes. */
+export function allDrawings(symbol = state.symbol) {
+  return normalizeDrawingList(readStore()[seriesKey(symbol)] || []);
 }
 
 export function clearAllDrawings() {
-  saveStorage('drawings', {});
+  saveStorage(DRAWINGS_STORE, {});
+  saveStorage(LEGACY_DRAWINGS_STORE, {});
 }
 
 /* ------------------------------------------------------------------ alerts */
@@ -99,8 +132,13 @@ export function mapAlert(row) {
     target: row.price,
     condition: below ? 'below' : 'above',
     serverCondition: row.condition,
+    kind: row.kind || 'price',
+    expression: row.expression || '',
+    resolution: row.resolution || '1m',
+    cooldownSeconds: Number(row.cooldown_seconds || 0),
     note: row.name || row.message || '',
     triggeredAt: row.fired_at,
+    lastFiredAt: row.last_fired_at || null,
     triggerPrice: row.last_price,
     active: !!row.active,
     autoDeactivate: !!row.auto_deactivate,
@@ -115,17 +153,31 @@ export async function loadAlerts(params = {}) {
 }
 
 export async function addAlert(alert) {
-  const condition = alert.condition === 'below' ? 'less' : 'greater';
+  const kind = alert.kind || 'price';
+  const expressionKind = kind === 'indicator' || kind === 'expression';
   const body = {
     symbol: alert.symbol,
-    price: Number(alert.target),
-    condition,
+    kind,
+    condition: expressionKind ? 'cross' : (alert.condition === 'below' ? 'less' : 'greater'),
+    resolution: alert.resolution || '1m',
+    cooldown_seconds: Number(alert.cooldownSeconds || 0),
     name: alert.note || undefined,
     expiration: alert.expiration || undefined,
   };
+  if (expressionKind) body.expression = String(alert.expression || '').trim();
+  else body.price = Number(alert.target);
+  if (alert.autoDeactivate !== undefined) body.auto_deactivate = alert.autoDeactivate;
   const created = await api.createAlert(body);
   await loadAlerts();
   return mapAlert(created);
+}
+
+export async function previewAlert(alert) {
+  return api.previewAlert({
+    symbol: alert.symbol,
+    expression: alert.expression,
+    resolution: alert.resolution || '1m',
+  });
 }
 
 export async function removeAlert(id) {

@@ -370,12 +370,20 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
   const clean = String(symbol || '').trim().toUpperCase();
   let currentSide = side;
   let quote = ctx.quotes?.get?.(clean)?.price ?? null;
+  // During replay the fill must happen at the bar on the chart, not at the
+  // delayed quote. The cursor bar is the last one the clock allows.
+  const replay = ctx.getReplay?.() || null;
+  const replayBar = replay?.active ? ctx.getChart?.()?.data?.at(-1) : null;
+  const replayPrice = Number.isFinite(replayBar?.close) ? replayBar.close : null;
+  const inReplay = replayPrice != null;
 
   const { modal, close } = openModal(`
     <div class="modal-head">
       <div>
         <div class="modal-title">Paper <span class="td-side-label">${currentSide}</span> · ${esc(clean)}</div>
-        <div class="modal-sub">Simulated fill at the delayed quote ± 5 bps · nothing is sent to a broker</div>
+        <div class="modal-sub">${inReplay
+          ? `Replay fill at ${money(replayPrice)} (the bar under the cursor) · nothing is sent to a broker`
+          : 'Simulated fill at the delayed quote ± 5 bps · nothing is sent to a broker'}</div>
       </div>
       <button class="icon-btn sm" data-close aria-label="Close">${icon('x')}</button>
     </div>
@@ -391,11 +399,11 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
         </div>
         <div>
           <label class="paper-label" for="tkType">Order type</label>
-          <select class="field" id="tkType">
+          <select class="field" id="tkType" ${inReplay ? 'disabled' : ''}>
             <option value="market">Market</option>
-            <option value="limit">Limit</option>
+            ${inReplay ? '' : `<option value="limit">Limit</option>
             <option value="stop">Stop</option>
-            <option value="stop_limit">Stop limit</option>
+            <option value="stop_limit">Stop limit</option>`}
           </select>
         </div>
       </div>
@@ -412,11 +420,11 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
       <div class="ticket-row">
         <div>
           <label class="paper-label" for="tkTp">Take profit</label>
-          <input class="field" id="tkTp" type="number" min="0" step="0.01" placeholder="optional" inputmode="decimal">
+          <input class="field" id="tkTp" type="number" min="0" step="0.01" placeholder="${inReplay ? 'live quotes only' : 'optional'}" inputmode="decimal" ${inReplay ? 'disabled' : ''}>
         </div>
         <div>
           <label class="paper-label" for="tkSl">Stop loss</label>
-          <input class="field" id="tkSl" type="number" min="0" step="0.01" placeholder="optional" inputmode="decimal">
+          <input class="field" id="tkSl" type="number" min="0" step="0.01" placeholder="${inReplay ? 'live quotes only' : 'optional'}" inputmode="decimal" ${inReplay ? 'disabled' : ''}>
         </div>
       </div>
       <div class="ticket-row">
@@ -432,9 +440,13 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
           <span>Position</span><b>${qty(state.positions.find((p) => p.symbol === clean)?.qty || 0)}</b>
         </div>
       </div>
-      <div class="paper-estimate" id="tkEstimate">${quote ? `${esc(clean)} · last ${money(quote)} (delayed)` : 'Quote loading…'}</div>
+      <div class="paper-estimate" id="tkEstimate">${inReplay
+        ? `${esc(clean)} · replay ${money(replayPrice)}`
+        : quote ? `${esc(clean)} · last ${money(quote)} (delayed)` : 'Quote loading…'}</div>
       <button class="btn ${currentSide === 'sell' ? 'btn-sell' : 'btn-buy'} btn-block" id="tkSubmit">Submit paper ${currentSide}</button>
-      <div class="paper-foot">Brackets attach after the entry fills and share one OCO group — when one exits, the other is cancelled.</div>
+      <div class="paper-foot">${inReplay
+        ? 'Replay orders are market-only and skip brackets: exits would be judged against the live quote.'
+        : 'Brackets attach after the entry fills and share one OCO group — when one exits, the other is cancelled.'}</div>
     </div>`);
 
   const qtyInput = modal.querySelector('#tkQty');
@@ -456,6 +468,13 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
   };
 
   const paintEstimate = () => {
+    if (inReplay) {
+      const size = Number(qtyInput.value || 0);
+      const value = size * replayPrice;
+      estimate.innerHTML = `${esc(clean)} · replay ${money(replayPrice)}${size
+        ? ` · est. ${currentSide === 'buy' ? 'cost' : 'proceeds'} <b>${money(value)}</b>` : ''}`;
+      return;
+    }
     if (quote == null) return;
     const reference = Number(limitInput.value || stopInput.value || quote);
     const size = Number(qtyInput.value || 0);
@@ -484,7 +503,9 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
   [qtyInput, limitInput, stopInput].forEach((input) => input.addEventListener('input', paintEstimate));
   syncType();
 
-  if (quote == null) {
+  if (inReplay && quote == null) {
+    // Replay does not need a live quote; the fill price is on the chart.
+  } else if (quote == null) {
     // Fill the last price asynchronously; the ticket still works without it.
     ctx.api.quote(clean)
       .then((fresh) => { quote = Number(fresh.price); paintEstimate(); })
@@ -502,6 +523,7 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
     if (['stop', 'stop_limit'].includes(typeInput.value)) payload.stop_price = Number(stopInput.value);
     if (tpInput.value) payload.take_profit = Number(tpInput.value);
     if (slInput.value) payload.stop_loss = Number(slInput.value);
+    if (inReplay) payload.replay_price = replayPrice;
 
     submit.disabled = true;
     try {
@@ -516,7 +538,7 @@ export function openTicket(side = 'buy', symbol = state.ctx?.state?.symbol) {
           ? `Filled ${order.side} ${qty(order.filled_qty)} ${order.symbol}`
           : 'Order working',
         message: order.status === 'filled'
-          ? `simulated at ${money(order.avg_fill_price)}`
+          ? `${inReplay ? 'replay fill' : 'simulated'} at ${money(order.avg_fill_price)}`
           : 'fills while the venue is open or in post-market',
         type: 'success',
       });
