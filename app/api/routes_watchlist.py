@@ -17,10 +17,26 @@ router = APIRouter(tags=["watchlists"])
 
 class WatchlistCreate(BaseModel):
     name: str = Field(min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=280)
 
     @field_validator("name")
     @classmethod
     def _clean(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("name must not be empty")
+        return clean
+
+
+class WatchlistUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=280)
+
+    @field_validator("name")
+    @classmethod
+    def _clean(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         clean = value.strip()
         if not clean:
             raise ValueError("name must not be empty")
@@ -39,6 +55,7 @@ class WatchlistItemCreate(BaseModel):
 class WatchlistOut(BaseModel):
     id: int
     name: str
+    description: str | None = None
     items: list[str]
 
 
@@ -52,13 +69,24 @@ async def list_watchlists(request: Request) -> WatchlistListOut:
     return WatchlistListOut(watchlists=db.list_watchlists())
 
 
+@router.get("/watchlists/{watchlist_id}", response_model=WatchlistOut)
+async def get_watchlist(watchlist_id: int, request: Request) -> WatchlistOut:
+    db = request.app.state.db
+    try:
+        return WatchlistOut(**db.get_watchlist(watchlist_id))
+    except WatchlistNotFound as exc:
+        raise HTTPException(
+            status_code=404, detail={"code": "not_found", "message": str(exc)}
+        ) from exc
+
+
 @router.post(
     "/watchlists", response_model=WatchlistOut, status_code=status.HTTP_201_CREATED
 )
 async def create_watchlist(payload: WatchlistCreate, request: Request) -> WatchlistOut:
     db = request.app.state.db
     try:
-        created = db.create_watchlist(payload.name)
+        created = db.create_watchlist(payload.name, payload.description)
     except DuplicateWatchlist as exc:
         raise HTTPException(
             status_code=409, detail={"code": "duplicate_watchlist", "message": str(exc)}
@@ -71,7 +99,8 @@ async def create_watchlist(payload: WatchlistCreate, request: Request) -> Watchl
 
 
 @router.post("/watchlists/{watchlist_id}/items", response_model=WatchlistOut)
-async def add_item(    watchlist_id: int, payload: WatchlistItemCreate, request: Request
+async def add_item(
+    watchlist_id: int, payload: WatchlistItemCreate, request: Request
 ) -> WatchlistOut:
     db = request.app.state.db
     try:
@@ -108,11 +137,20 @@ async def remove_item(
 
 @router.patch("/watchlists/{watchlist_id}", response_model=WatchlistOut)
 async def rename_watchlist(
-    watchlist_id: int, payload: WatchlistCreate, request: Request
+    watchlist_id: int, payload: WatchlistUpdate, request: Request
 ) -> WatchlistOut:
+    if payload.name is None and payload.description is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_watchlist", "message": "provide name or description"},
+        )
     db = request.app.state.db
     try:
-        return WatchlistOut(**db.rename_watchlist(watchlist_id, payload.name))
+        return WatchlistOut(
+            **db.update_watchlist(
+                watchlist_id, name=payload.name, description=payload.description
+            )
+        )
     except WatchlistNotFound as exc:
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "message": str(exc)}

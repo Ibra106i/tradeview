@@ -17,13 +17,15 @@ from app.models import utc_now
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watchlists (
-    id   INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT
 );
 
 CREATE TABLE IF NOT EXISTS watchlist_items (
     watchlist_id INTEGER NOT NULL REFERENCES watchlists(id) ON DELETE CASCADE,
     symbol       TEXT NOT NULL,
+    position     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (watchlist_id, symbol)
 );
 
@@ -69,68 +71,125 @@ class StateDB:
     def init_schema(self) -> None:
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            self._migrate(connection)
+
+    @staticmethod
+    def _migrate(connection: sqlite3.Connection) -> None:
+        """Idempotent additions for databases created by earlier versions."""
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(watchlists)").fetchall()
+        }
+        if "description" not in columns:
+            connection.execute("ALTER TABLE watchlists ADD COLUMN description TEXT")
+        item_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(watchlist_items)").fetchall()
+        }
+        if "position" not in item_columns:
+            connection.execute(
+                "ALTER TABLE watchlist_items ADD COLUMN position INTEGER NOT NULL DEFAULT 0"
+            )
+            connection.execute(
+                """
+                UPDATE watchlist_items SET position = (
+                    SELECT COUNT(*) FROM watchlist_items AS earlier
+                    WHERE earlier.watchlist_id = watchlist_items.watchlist_id
+                      AND earlier.symbol < watchlist_items.symbol
+                )
+                """
+            )
 
     # -------------------------------------------------------------- watchlists
     def list_watchlists(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
             lists = connection.execute(
-                "SELECT id, name FROM watchlists ORDER BY id"
+                "SELECT id, name, description FROM watchlists ORDER BY id"
             ).fetchall()
             items = connection.execute(
-                "SELECT watchlist_id, symbol FROM watchlist_items ORDER BY symbol"
+                "SELECT watchlist_id, symbol FROM watchlist_items "
+                "ORDER BY watchlist_id, position, symbol"
             ).fetchall()
 
         grouped: dict[int, list[str]] = {row["id"]: [] for row in lists}
         for item in items:
             grouped.setdefault(item["watchlist_id"], []).append(item["symbol"])
         return [
-            {"id": row["id"], "name": row["name"], "items": grouped.get(row["id"], [])}
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "description": row["description"],
+                "items": grouped.get(row["id"], []),
+            }
             for row in lists
         ]
 
     def get_watchlist(self, watchlist_id: int) -> dict[str, Any]:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT id, name FROM watchlists WHERE id = ?", (watchlist_id,)
+                "SELECT id, name, description FROM watchlists WHERE id = ?",
+                (watchlist_id,),
             ).fetchone()
             if row is None:
                 raise WatchlistNotFound(f"watchlist {watchlist_id} not found")
             items = connection.execute(
-                "SELECT symbol FROM watchlist_items WHERE watchlist_id = ? ORDER BY symbol",
+                "SELECT symbol FROM watchlist_items WHERE watchlist_id = ? "
+                "ORDER BY position, symbol",
                 (watchlist_id,),
             ).fetchall()
         return {
             "id": row["id"],
             "name": row["name"],
+            "description": row["description"],
             "items": [item["symbol"] for item in items],
         }
 
-    def create_watchlist(self, name: str) -> dict[str, Any]:
+    def create_watchlist(self, name: str, description: str | None = None) -> dict[str, Any]:
         clean = (name or "").strip()
         if not clean:
             raise ValueError("watchlist name must not be empty")
+        clean_description = (description or "").strip() or None
         try:
             with self._connect() as connection:
                 cursor = connection.execute(
-                    "INSERT INTO watchlists (name) VALUES (?)", (clean,)
+                    "INSERT INTO watchlists (name, description) VALUES (?, ?)",
+                    (clean, clean_description),
                 )
                 watchlist_id = int(cursor.lastrowid or 0)
         except sqlite3.IntegrityError as exc:
             raise DuplicateWatchlist(f"watchlist {clean!r} already exists") from exc
-        return {"id": watchlist_id, "name": clean, "items": []}
+        return {
+            "id": watchlist_id,
+            "name": clean,
+            "description": clean_description,
+            "items": [],
+        }
 
     def rename_watchlist(self, watchlist_id: int, name: str) -> dict[str, Any]:
-        clean = (name or "").strip()
-        if not clean:
+        return self.update_watchlist(watchlist_id, name=name)
+
+    def update_watchlist(
+        self,
+        watchlist_id: int,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        current = self.get_watchlist(watchlist_id)
+        clean_name = current["name"] if name is None else (name or "").strip()
+        if not clean_name:
             raise ValueError("watchlist name must not be empty")
-        self.get_watchlist(watchlist_id)
+        clean_description = (
+            current["description"] if description is None else (description or "").strip() or None
+        )
         try:
             with self._connect() as connection:
                 connection.execute(
-                    "UPDATE watchlists SET name = ? WHERE id = ?", (clean, watchlist_id)
+                    "UPDATE watchlists SET name = ?, description = ? WHERE id = ?",
+                    (clean_name, clean_description, watchlist_id),
                 )
         except sqlite3.IntegrityError as exc:
-            raise DuplicateWatchlist(f"watchlist {clean!r} already exists") from exc
+            raise DuplicateWatchlist(f"watchlist {clean_name!r} already exists") from exc
         return self.get_watchlist(watchlist_id)
 
     def delete_watchlist(self, watchlist_id: int) -> None:
@@ -140,18 +199,22 @@ class StateDB:
 
     # ------------------------------------------------------------------- items
     def add_item(self, watchlist_id: int, symbol: str) -> dict[str, Any]:
-        # Raises WatchlistNotFound, which routes translate to 404.
+        """Append a symbol, moving an existing one to the end (TradingView order)."""
         self.get_watchlist(watchlist_id)
-        try:
-            with self._connect() as connection:
-                connection.execute(
-                    "INSERT INTO watchlist_items (watchlist_id, symbol) VALUES (?, ?)",
-                    (watchlist_id, symbol),
-                )
-        except sqlite3.IntegrityError as exc:
-            raise DuplicateWatchlistItem(
-                f"{symbol} already in watchlist {watchlist_id}"
-            ) from exc
+        with self._connect() as connection:
+            next_position = connection.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM watchlist_items "
+                "WHERE watchlist_id = ?",
+                (watchlist_id,),
+            ).fetchone()[0]
+            connection.execute(
+                "DELETE FROM watchlist_items WHERE watchlist_id = ? AND symbol = ?",
+                (watchlist_id, symbol),
+            )
+            connection.execute(
+                "INSERT INTO watchlist_items (watchlist_id, symbol, position) VALUES (?, ?, ?)",
+                (watchlist_id, symbol, next_position),
+            )
         return self.get_watchlist(watchlist_id)
 
     def remove_item(self, watchlist_id: int, symbol: str) -> dict[str, Any]:
@@ -163,6 +226,16 @@ class StateDB:
             )
             if cursor.rowcount == 0:
                 raise WatchlistNotFound(f"{symbol} not in watchlist {watchlist_id}")
+            connection.execute(
+                """
+                UPDATE watchlist_items SET position = (
+                    SELECT COUNT(*) FROM watchlist_items AS earlier
+                    WHERE earlier.watchlist_id = watchlist_items.watchlist_id
+                      AND earlier.position < watchlist_items.position
+                ) WHERE watchlist_id = ?
+                """,
+                (watchlist_id,),
+            )
         return self.get_watchlist(watchlist_id)
 
     # --------------------------------------------------------- provider health
