@@ -505,7 +505,7 @@ class HistoryService:
                 close=float(row.close),
                 volume=float(row.volume),
                 provider=str(row.provider),
-                fetched_at=to_utc(fetched_stamp.to_pydatetime()),
+                fetched_at=to_utc(fetched_stamp.to_pydatetime(warn=False)),
                 is_delayed=delay_by_provider.get(str(row.provider), True),
                 adjustment_basis=AdjustmentBasis(basis),
             )

@@ -157,12 +157,29 @@ source return an honest `not_supported` answer instead of invented data.
 
 ```bash
 .venv/bin/python -m pip install -e ".[mcp]"
-# Start the terminal in another shell: uvicorn app.main:app --port 8000
+# Start the terminal in another shell (see below: keep it alive): uvicorn app.main:app --port 8000
 .venv/bin/tradeview-mcp                 # stdio, read tools only
 .venv/bin/tradeview-mcp --allow-writes  # register watchlist, paper and alert writes
 ```
 
-Client snippets (use absolute paths):
+The MCP server is only a proxy; it does no data work itself. The FastAPI
+terminal has to be running first or every tool answers `terminal_not_running`.
+That error names the port the client is actually dialling, which is the port to
+start — not necessarily 8000.
+
+To keep the terminal alive after the shell that started it goes away, detach it.
+A plain `&` job dies with its parent shell (and an MCP client that spawns the
+terminal as a child sees `terminal_not_running` the moment that job is reaped):
+
+```bash
+setsid .venv/bin/uvicorn app.main:app --port 8000 \
+  --log-level warning > /tmp/tradeview-terminal.log 2>&1 < /dev/null &
+curl -fsS http://127.0.0.1:8000/health   # {"status":"ok"} when it is up
+```
+
+Client snippets (use absolute paths). The config *shape* differs per client —
+`mcpServers` is Claude Desktop/Cursor, `mcp.servers` is OpenCode, `[mcp_servers]`
+is Codex. Check the client's own docs rather than assuming.
 
 **Claude Desktop** (`claude_desktop_config.json`):
 
@@ -193,6 +210,28 @@ args = ["-m", "app.mcp.server"]
 ```
 
 **Cursor** (`.cursor/mcp.json`): same `mcpServers` object as Claude Desktop.
+
+**OpenCode** (`~/.config/opencode/opencode.json`, or the path its
+`XDG_CONFIG_HOME` points at). Note `mcp.servers`, `type: "local"`, `command` as
+an argument array, and `environment` rather than `env`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "tradeview": {
+        "type": "local",
+        "command": ["/absolute/path/to/tradeview/.venv/bin/tradeview-mcp"],
+        "environment": { "TRADEVIEW_BASE_URL": "http://127.0.0.1:8000" }
+      }
+    }
+  }
+}
+```
+
+`opencode mcp list` should show `tradeview` connected. Most clients only read
+their config at startup, so restart the client (or use its reload command) before
+the tools appear in a session.
 
 Writes stay off unless `--allow-writes` or `TRADEVIEW_MCP_ALLOW_WRITES=true` is
 set. Other limits: `TRADEVIEW_MCP_MAX_NOTIONAL` (25000), `TRADEVIEW_MCP_MAX_ROWS`

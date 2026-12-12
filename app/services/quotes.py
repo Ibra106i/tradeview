@@ -142,7 +142,7 @@ class QuoteService:
             row = frame.iloc[-1]
             fetched_raw = row.get("fetched_at")
             fetched_at = (
-                fetched_raw.to_pydatetime()
+                fetched_raw.to_pydatetime(warn=False)
                 if fetched_raw is not None and not pd.isna(fetched_raw)
                 else row["ts"].to_pydatetime()
             )

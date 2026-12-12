@@ -18,8 +18,8 @@ from app.mcp.config import McpConfig, _env_bool
 
 
 def make_client(handler, **overrides) -> TerminalClient:
-    config = McpConfig(base_url="http://test", rps=1_000.0, **overrides)
-    return TerminalClient(config, transport=httpx.MockTransport(handler))
+    settings = {"base_url": "http://test", "rps": 1_000.0, **overrides}
+    return TerminalClient(McpConfig(**settings), transport=httpx.MockTransport(handler))
 
 
 async def test_get_drops_none_params_and_returns_object():
@@ -129,6 +129,23 @@ async def test_connection_refused_is_terminal_not_running():
 
     assert "start it with" in str(excinfo.value)
     assert "http://test" in str(excinfo.value)
+
+
+async def test_terminal_not_running_names_the_port_the_client_dials():
+    # A hint naming :8000 while the client dials :8013 sends an agent chasing a
+    # process that cannot fix the error.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = make_client(handler, base_url="http://127.0.0.1:8013")
+    try:
+        with pytest.raises(TerminalNotRunning) as excinfo:
+            await client.get("/quote")
+    finally:
+        await client.aclose()
+
+    assert "--port 8013" in str(excinfo.value)
+    assert "--port 8000" not in str(excinfo.value)
 
 
 async def test_other_transport_errors_are_api_errors():

@@ -10,10 +10,23 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from app.mcp.config import McpConfig
+
+
+def _start_command(base_url: str) -> str:
+    """The command that would start the terminal this client expects.
+
+    The hint has to name the port the client actually dials: telling an agent to
+    start :8000 when ``TRADEVIEW_BASE_URL`` points at :8013 sends it chasing a
+    process that would not fix the error.
+    """
+    parts = urlsplit(base_url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return f"uvicorn app.main:app --port {port}"
 
 
 class TerminalError(Exception):
@@ -120,7 +133,7 @@ class TerminalClient:
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError) as exc:
             raise TerminalNotRunning(
                 f"cannot reach the Terminal at {self.config.base_url}; start it with "
-                "`uvicorn app.main:app --port 8000`",
+                f"`{_start_command(self.config.base_url)}`",
                 details=str(exc),
             ) from exc
         except httpx.HTTPError as exc:
