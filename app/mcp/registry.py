@@ -11,7 +11,7 @@ from pydantic import create_model
 
 from app.mcp.client import TerminalError
 from app.mcp.context import ToolContext
-from app.mcp.format import guide_markdown, truncate_markdown
+from app.mcp.format import guide_markdown, json_size, truncate_markdown
 from app.mcp.schemas import Outcome, ToolFailure, ToolResult
 
 
@@ -95,7 +95,7 @@ class ToolRegistry:
                     status="error" if result.is_error else "ok",
                     detail=result.structured.get("error"),
                 )
-            return _success(result)
+            return _success(result, self.context.config.max_bytes)
 
         wrapper.__name__ = tool_name
         wrapper.__qualname__ = tool_name
@@ -182,9 +182,21 @@ def _schema_for(name: str, signature: inspect.Signature) -> dict[str, Any]:
     return model.model_json_schema()
 
 
-def _success(outcome: Outcome) -> CallToolResult:
+def _success(outcome: Outcome, budget: int | None = None) -> CallToolResult:
     text, _truncated = truncate_markdown(outcome.markdown)
     structured = {"success": True, **outcome.structured}
+    if budget is not None and json_size(structured) > budget:
+        # Tools that can trim (get_ohlcv) do so before this point. Anything else
+        # would hand the client a payload over its own budget, so say so and let
+        # it ask for less rather than silently dropping data.
+        return failure_result(
+            "response_too_large",
+            f"result is {json_size(structured)} bytes; the cap is {budget}",
+            hint=(
+                "Lower the row or limit argument (for example `limit`, `count` or "
+                "`days`). Structured data is never silently cut."
+            ),
+        )
     return CallToolResult(
         content=[TextContent(type="text", text=text)],
         structured_content=structured,

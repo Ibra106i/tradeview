@@ -134,9 +134,9 @@ class TerminalClient:
             )
 
         raw = response.content
-        if len(raw) > self.config.max_bytes:
+        if len(raw) > self.config.max_upstream_bytes:
             raise ResponseTooLarge(
-                f"response is {len(raw)} bytes; the cap is {self.config.max_bytes}"
+                f"response is {len(raw)} bytes; the upstream cap is {self.config.max_upstream_bytes}"
             )
 
         try:

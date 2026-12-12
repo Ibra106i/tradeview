@@ -145,9 +145,13 @@ async def test_other_transport_errors_are_api_errors():
     assert excinfo.value.code == "transport_error"
 
 
-async def test_response_over_byte_cap_is_rejected():
+async def test_upstream_payload_over_the_safety_cap_is_rejected():
+    # The upstream cap is a memory guard on a trusted local API; it is much
+    # larger than the response budget, so 5,000 daily bars are readable.
     big = {"rows": ["x" * 1_000 for _ in range(50)]}
-    client = make_client(lambda request: httpx.Response(200, json=big), max_bytes=500)
+    client = make_client(
+        lambda request: httpx.Response(200, json=big), max_upstream_bytes=500
+    )
     try:
         with pytest.raises(ResponseTooLarge) as excinfo:
             await client.get("/history")
@@ -156,6 +160,20 @@ async def test_response_over_byte_cap_is_rejected():
 
     assert excinfo.value.code == "response_too_large"
     assert "500" in str(excinfo.value)
+
+
+async def test_upstream_cap_is_above_the_response_budget():
+    # 5,000 rows is ~1.5 MB of JSON: readable, then trimmed to the budget by the
+    # tool that owns the rows.
+    config = McpConfig()
+    assert config.max_upstream_bytes > config.max_bytes * 4
+    client = make_client(
+        lambda request: httpx.Response(200, json={"rows": ["x" * 1_000] * 1_500})
+    )
+    try:
+        assert (await client.get("/history"))["rows"]
+    finally:
+        await client.aclose()
 
 
 async def test_non_object_json_is_invalid_response():

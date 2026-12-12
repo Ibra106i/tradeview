@@ -805,3 +805,39 @@ async def test_get_alerts_log_window_validation(api):
 
 def _text(result) -> str:
     return result.content[0].text
+
+
+async def test_get_ohlcv_trims_to_the_byte_budget_instead_of_failing(api, tmp_path):
+    """A window bigger than the response budget returns the newest bars that fit."""
+    from tests.mcp_helpers import FakeApi, close, make_server
+
+    fake = FakeApi()
+    pair = await make_server(fake, audit_path=tmp_path / "a.jsonl", max_bytes=12_000)
+    server, _context = pair
+    try:
+        data = ok(await server.call_tool("get_ohlcv", {"symbol": "AAPL", "count": 120}))
+    finally:
+        await close(pair)
+
+    assert data["byte_limited"] is True
+    assert data["truncated"] is True and data["has_more"] is True
+    assert data["count"] < 120 and data["count_limit"] == data["count"]
+    assert data["next_date_to"]
+    assert "response budget" in data["note"]
+    # The newest bar survives; the oldest are the ones dropped.
+    assert data["rows"][-1]["t"].startswith("2024-04-29")
+
+
+async def test_a_tool_that_cannot_trim_reports_response_too_large(api, tmp_path):
+    from tests.mcp_helpers import FakeApi, close, make_server
+
+    fake = FakeApi()
+    pair = await make_server(fake, audit_path=tmp_path / "a.jsonl", max_bytes=200)
+    server, _context = pair
+    try:
+        result = await server.call_tool("list_markets", {})
+    finally:
+        await close(pair)
+    assert result.is_error is True
+    assert result.structured_content["error"].startswith("response_too_large:")
+    assert "limit" in result.structured_content["hint"]

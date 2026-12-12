@@ -15,6 +15,10 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_MAX_NOTIONAL = 25_000.0
 DEFAULT_MAX_ROWS = 5_000
 DEFAULT_MAX_BYTES = 262_144
+# The API is local and trusted; its payloads may be far larger than the response
+# budget we hand a client (5,000 daily bars is ~1.5 MB of JSON). ``max_bytes``
+# limits what a tool returns, not what it is allowed to read.
+DEFAULT_MAX_UPSTREAM_BYTES = 32 * 1024 * 1024
 DEFAULT_RPS = 5.0
 DEFAULT_AUDIT_PATH = "data/mcp-audit.jsonl"
 
@@ -53,6 +57,7 @@ class McpConfig:
     max_notional: float = DEFAULT_MAX_NOTIONAL
     max_rows: int = DEFAULT_MAX_ROWS
     max_bytes: int = DEFAULT_MAX_BYTES
+    max_upstream_bytes: int = DEFAULT_MAX_UPSTREAM_BYTES
     rps: float = DEFAULT_RPS
     audit_path: Path = field(default_factory=lambda: Path(DEFAULT_AUDIT_PATH))
     token: str | None = None
@@ -71,6 +76,9 @@ class McpConfig:
             max_notional=_env_float("TRADEVIEW_MCP_MAX_NOTIONAL", DEFAULT_MAX_NOTIONAL),
             max_rows=_env_int("TRADEVIEW_MCP_MAX_ROWS", DEFAULT_MAX_ROWS),
             max_bytes=_env_int("TRADEVIEW_MCP_MAX_BYTES", DEFAULT_MAX_BYTES),
+            max_upstream_bytes=_env_int(
+                "TRADEVIEW_MCP_MAX_UPSTREAM_BYTES", DEFAULT_MAX_UPSTREAM_BYTES
+            ),
             rps=max(0.1, _env_float("TRADEVIEW_MCP_RPS", DEFAULT_RPS)),
             audit_path=base,
             token=os.environ.get("TRADEVIEW_MCP_TOKEN") or None,

@@ -203,6 +203,11 @@ agents use most:
   low-min / close-last / volume-sum rules the chart already uses.
 - `count` default 300, hard cap 5,000 rows / 8,000 columns; the applied cap
   comes back as `count_limit`.
+- A window can be larger than one response may be (`TRADEVIEW_MCP_MAX_BYTES`).
+  Then the newest bars that fit are returned with `byte_limited: true`, the
+  truncation reported, and `next_date_to` for the older page — never a failed
+  call for a legal `count`. The upstream payload is only guarded by the much
+  larger `TRADEVIEW_MCP_MAX_UPSTREAM_BYTES`, because the API is local.
 - `format=columns` returns `{t[], o[], h[], l[], c[], v[]}`; `summary=true`
   returns aggregate stats only.
 - `summary` block: first/last close, period high/low, % change, average volume,
@@ -432,6 +437,7 @@ promised.
 | `TRADEVIEW_MCP_MAX_NOTIONAL` | `25000` | Per-order USD ceiling |
 | `TRADEVIEW_MCP_MAX_ROWS` | `5000` | Rows per `get_ohlcv` |
 | `TRADEVIEW_MCP_MAX_BYTES` | `262144` | One result's hard cap |
+| `TRADEVIEW_MCP_MAX_UPSTREAM_BYTES` | `33554432` | Safety cap on an API payload (local, trusted) |
 | `TRADEVIEW_MCP_RPS` | `5` | Token bucket |
 | `TRADEVIEW_MCP_AUDIT` | `data/mcp-audit.jsonl` | Write audit trail |
 | `TRADEVIEW_MCP_TOKEN` | unset | Bearer token, required for non-loopback HTTP |

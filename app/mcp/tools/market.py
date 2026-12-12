@@ -9,6 +9,7 @@ from app.mcp.derive import aggregate_candles, normalise_candles, row_iso
 from app.mcp.format import (
     DATA_NOTICE,
     delayed_notice,
+    fit_tail_rows,
     header,
     markdown_table,
     sanitize_text,
@@ -140,49 +141,75 @@ async def get_ohlcv(
             (rows[0]["_ts"] - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
         )
 
-    data_rows = [row_iso(row) for row in rows]
-    stats = _summary(rows)
+    fields = resolved.fields()
+    currency = resolved.currency or payload.get("currency")
     coverage = {
         "coverage_complete": bool(payload.get("coverage_complete")),
         "missing_ranges": payload.get("missing_ranges") or [],
         "history_truncated": payload.get("out_of_capability") is not None,
         "window_available_min": payload.get("out_of_capability"),
     }
-    fields = resolved.fields()
-    structured: dict[str, Any] = {
-        **fields,
-        "interval": interval,
-        "requested_interval": interval,
-        "count": len(data_rows),
-        "count_limit": applied_count,
-        "has_more": has_more,
-        "truncated": truncated,
-        "next_date_to": next_date_to,
-        "delayed": True,
-        "as_of": payload.get("end"),
-        "currency": resolved.currency or payload.get("currency"),
-        "description": resolved.name,
-        "coverage": coverage,
-        "summary": stats,
-        "notice": delayed_notice(),
-        "data_notice": DATA_NOTICE,
-    }
-    if out_format == "columns":
-        structured["data"] = {
-            "t": [row["t"] for row in data_rows],
-            "o": [row["o"] for row in data_rows],
-            "h": [row["h"] for row in data_rows],
-            "l": [row["l"] for row in data_rows],
-            "c": [row["c"] for row in data_rows],
-            "v": [row["v"] for row in data_rows],
+
+    def _cutoff(kept: list[dict[str, Any]]) -> str | None:
+        if not kept:
+            return None
+        return (kept[0]["_ts"] - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+
+    def _payload(
+        kept: list[dict[str, Any]], *, byte_limited: bool = False
+    ) -> dict[str, Any]:
+        kept_rows = [row_iso(row) for row in kept]
+        budget_note = (
+            f"The window held more bars than the {ctx.config.max_bytes}-byte response "
+            "budget. Newest bars are returned; page back with "
+            f"date_to={_cutoff(kept)}."
+        )
+        body: dict[str, Any] = {
+            **fields,
+            "interval": interval,
+            "requested_interval": interval,
+            "count": len(kept_rows),
+            "count_limit": len(kept_rows) if byte_limited else applied_count,
+            "has_more": has_more or byte_limited,
+            "truncated": truncated or byte_limited,
+            "next_date_to": (_cutoff(kept) if byte_limited else next_date_to),
+            "delayed": True,
+            "as_of": payload.get("end"),
+            "currency": currency,
+            "description": resolved.name,
+            "coverage": coverage,
+            "summary": _summary(kept),
+            "notice": delayed_notice(),
+            "data_notice": DATA_NOTICE,
         }
-    else:
-        structured["rows"] = data_rows
-    if summary:
-        # TradingView's summary flag asks for the aggregate only.
-        structured.pop("rows", None)
-        structured.pop("data", None)
-        structured["summary_only"] = True
+        if summary:
+            body["summary_only"] = True
+        elif out_format == "columns":
+            body["data"] = {
+                key: [row[key] for row in kept_rows]
+                for key in ("t", "o", "h", "l", "c", "v")
+            }
+        else:
+            body["rows"] = kept_rows
+        if byte_limited:
+            body["byte_limited"] = True
+            body["note"] = budget_note
+        return body
+
+    # The window can be legitimately larger than the response budget; return the
+    # newest bars that fit and say so, instead of failing the call.
+    fitted = rows
+    if not summary and rows:
+        fitted = fit_tail_rows(
+            lambda kept: _payload(kept, byte_limited=True),
+            rows,
+            max(4096, ctx.config.max_bytes - 2048),
+        )
+    byte_limited = len(fitted) < len(rows)
+    rows = (fitted or rows[-1:]) if byte_limited else rows
+    data_rows = [row_iso(row) for row in rows]
+    stats = _summary(rows)
+    structured = _payload(rows, byte_limited=byte_limited)
 
     title = f"{resolved.symbol} · {interval} · {len(data_rows)} bars"
     lines = [header(title, f"{sanitize_text(resolved.name or resolved.symbol)} · delayed free data")]
