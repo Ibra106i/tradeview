@@ -1,0 +1,1258 @@
+{
+  "count": 35,
+  "tools": [
+    {
+      "name": "add_to_watchlist",
+      "input_schema": {
+        "properties": {
+          "watchlist_id": {
+            "title": "Watchlist Id",
+            "type": "integer"
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Symbols",
+            "type": "array"
+          }
+        },
+        "required": [
+          "watchlist_id",
+          "symbols"
+        ],
+        "title": "add_to_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "cancel_paper_order",
+      "input_schema": {
+        "properties": {
+          "order_id": {
+            "title": "Order Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "order_id"
+        ],
+        "title": "cancel_paper_orderArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "close_paper_position",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "title": "close_paper_positionArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true
+    },
+    {
+      "name": "create_alert",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "price": {
+            "title": "Price",
+            "type": "number"
+          },
+          "condition": {
+            "default": "cross",
+            "title": "Condition",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "resolution": {
+            "default": "1m",
+            "title": "Resolution",
+            "type": "string"
+          },
+          "expiration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expiration"
+          },
+          "auto_deactivate": {
+            "default": true,
+            "title": "Auto Deactivate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "symbol",
+          "price"
+        ],
+        "title": "create_alertArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "create_watchlist",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "symbols": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbols"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "create_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "delete_alert",
+      "input_schema": {
+        "properties": {
+          "alert_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Alert Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "alert_ids"
+        ],
+        "title": "delete_alertArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true
+    },
+    {
+      "name": "delete_watchlist",
+      "input_schema": {
+        "properties": {
+          "watchlist_id": {
+            "title": "Watchlist Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "watchlist_id"
+        ],
+        "title": "delete_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true
+    },
+    {
+      "name": "get_active_watchlist",
+      "input_schema": {
+        "properties": {},
+        "title": "get_active_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_alerts",
+      "input_schema": {
+        "properties": {
+          "alert_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Alert Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "alert_ids"
+        ],
+        "title": "get_alertsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_alerts_log",
+      "input_schema": {
+        "properties": {
+          "days": {
+            "default": 7,
+            "title": "Days",
+            "type": "integer"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol"
+          },
+          "limit": {
+            "default": 100,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "get_alerts_logArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_news",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol"
+          },
+          "limit": {
+            "default": 25,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "title": "get_newsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_news_story",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "get_news_storyArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_ohlcv",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "interval": {
+            "default": "1D",
+            "title": "Interval",
+            "type": "string"
+          },
+          "count": {
+            "default": 300,
+            "title": "Count",
+            "type": "integer"
+          },
+          "date_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date From"
+          },
+          "date_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date To"
+          },
+          "format": {
+            "default": "rows",
+            "title": "Format",
+            "type": "string"
+          },
+          "summary": {
+            "default": false,
+            "title": "Summary",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "title": "get_ohlcvArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_paper_account",
+      "input_schema": {
+        "properties": {},
+        "title": "get_paper_accountArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_paper_fills",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "get_paper_fillsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_paper_orders",
+      "input_schema": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "get_paper_ordersArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_paper_performance",
+      "input_schema": {
+        "properties": {
+          "window": {
+            "default": "all",
+            "title": "Window",
+            "type": "string"
+          }
+        },
+        "title": "get_paper_performanceArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_screener_columns",
+      "input_schema": {
+        "properties": {
+          "market": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Market"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Search"
+          }
+        },
+        "title": "get_screener_columnsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_symbol_data",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "title": "get_symbol_dataArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_symbol_data_batch",
+      "input_schema": {
+        "properties": {
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Symbols",
+            "type": "array"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          }
+        },
+        "required": [
+          "symbols"
+        ],
+        "title": "get_symbol_data_batchArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_technicals_rating",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "interval": {
+            "default": "1D",
+            "title": "Interval",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "title": "get_technicals_ratingArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "get_watchlist",
+      "input_schema": {
+        "properties": {
+          "watchlist_id": {
+            "title": "Watchlist Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "watchlist_id"
+        ],
+        "title": "get_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "list_alerts",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol"
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active"
+          }
+        },
+        "title": "list_alertsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "list_markets",
+      "input_schema": {
+        "properties": {},
+        "title": "list_marketsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "list_watchlists",
+      "input_schema": {
+        "properties": {},
+        "title": "list_watchlistsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "manage_paper_funds",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "amount": {
+            "title": "Amount",
+            "type": "number"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Note"
+          },
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "amount"
+        ],
+        "title": "manage_paper_fundsArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true
+    },
+    {
+      "name": "place_paper_order",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          },
+          "order_type": {
+            "default": "market",
+            "title": "Order Type",
+            "type": "string"
+          },
+          "qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Qty"
+          },
+          "notional": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notional"
+          },
+          "limit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit Price"
+          },
+          "stop_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Price"
+          },
+          "tif": {
+            "default": "day",
+            "title": "Tif",
+            "type": "string"
+          },
+          "take_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Take Profit"
+          },
+          "stop_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Loss"
+          },
+          "client_order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Client Order Id"
+          }
+        },
+        "required": [
+          "symbol",
+          "side"
+        ],
+        "title": "place_paper_orderArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "remove_from_watchlist",
+      "input_schema": {
+        "properties": {
+          "watchlist_id": {
+            "title": "Watchlist Id",
+            "type": "integer"
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Symbols",
+            "type": "array"
+          }
+        },
+        "required": [
+          "watchlist_id",
+          "symbols"
+        ],
+        "title": "remove_from_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "restart_alerts",
+      "input_schema": {
+        "properties": {
+          "alert_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Alert Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "alert_ids"
+        ],
+        "title": "restart_alertsArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "run_indicator",
+      "input_schema": {
+        "properties": {
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "interval": {
+            "default": "1D",
+            "title": "Interval",
+            "type": "string"
+          },
+          "indicator": {
+            "default": "sma",
+            "title": "Indicator",
+            "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Params"
+          },
+          "return_bars": {
+            "default": 120,
+            "title": "Return Bars",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "title": "run_indicatorArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "run_screener",
+      "input_schema": {
+        "properties": {
+          "market": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Market"
+          },
+          "filters": {
+            "default": null,
+            "title": "Filters"
+          },
+          "sort_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sort By"
+          },
+          "sort_order": {
+            "default": "desc",
+            "title": "Sort Order",
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          },
+          "symbol_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbol Types"
+          },
+          "filter_preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filter Preset"
+          },
+          "symbolset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Symbolset"
+          }
+        },
+        "title": "run_screenerArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "search_symbols",
+      "input_schema": {
+        "properties": {
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "type_filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Type Filter"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "search_symbolsArguments",
+        "type": "object"
+      },
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "stop_alerts",
+      "input_schema": {
+        "properties": {
+          "alert_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Alert Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "alert_ids"
+        ],
+        "title": "stop_alertsArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "update_alert",
+      "input_schema": {
+        "properties": {
+          "alert_id": {
+            "title": "Alert Id",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          },
+          "expiration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expiration"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resolution"
+          },
+          "auto_deactivate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Auto Deactivate"
+          }
+        },
+        "required": [
+          "alert_id"
+        ],
+        "title": "update_alertArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    },
+    {
+      "name": "update_watchlist",
+      "input_schema": {
+        "properties": {
+          "watchlist_id": {
+            "title": "Watchlist Id",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          }
+        },
+        "required": [
+          "watchlist_id"
+        ],
+        "title": "update_watchlistArguments",
+        "type": "object"
+      },
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true
+    }
+  ]
+}

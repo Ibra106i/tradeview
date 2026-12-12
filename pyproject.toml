@@ -26,6 +26,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+mcp = ["mcp>=2.3"]
+
+[project.scripts]
+tradeview-mcp = "app.mcp.server:main"
 
 [project.urls]
 Homepage = "https://github.com/Ibra106i/tradeview"
