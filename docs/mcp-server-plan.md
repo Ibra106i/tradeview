@@ -1,9 +1,11 @@
 # MCP server plan — TradingView-compatible tools over this terminal
 
-Status: **plan, not built.** Scope: a Model Context Protocol server that exposes
-this terminal to other AI agents with the **same tool names, arguments and
-shapes as TradingView's official MCP server**, plus the simulated paper book
-TradingView does not offer.
+Status: **implemented (M1–M5).** Scope: a Model Context Protocol server that
+exposes this terminal to other AI agents under TradingView's tool names and core
+argument names, with each data-driven deviation documented, plus the simulated
+paper book TradingView does not offer. The frozen surface is
+[`tests/fixtures/mcp_tools.json`](../tests/fixtures/mcp_tools.json): 35 tools,
+with any rename or schema change failing CI.
 
 Research basis: TradingView's published docs at
 `tradingview.com/mcp/docs` — server `mcp.tradingview.com/mcp`, OAuth 2.1,
@@ -22,7 +24,7 @@ discover a paper account it can actually trade.
 
 ---
 
-## 2. Coverage: 25 of 38 identical, 13 out of scope, 10 additions
+## 2. Coverage: 25 of 38 tool names, 13 out of scope, 10 additions
 
 | TV group | TV tools | Same name here | Notes |
 | --- | --- | --- | --- |
@@ -36,6 +38,11 @@ discover a paper account it can actually trade.
 | Alerts | 8 | **8** | requires a server-side alert store (today alerts are browser-only) |
 | Pine scripts | 8 | 0 | no Pine engine; one `run_indicator` replacement |
 | **Total** | **38** | **25** | |
+
+Names and core arguments follow TradingView. Where TradingView has optional
+arguments this app cannot honour (news `lang`, alert notification channels,
+raw `conditions`), the tool omits them rather than accepting and ignoring them;
+each case is called out in §6.
 
 Additions (10): the eight paper-trading tools, `list_markets`, `run_indicator`.
 **Final surface: 35 tools.**
@@ -117,7 +124,7 @@ work too.
 ```
 app/mcp/
   __init__.py
-  server.py        # FastMCP instance, CLI flags, transport
+  server.py        # MCPServer instance, CLI flags, transports
   client.py        # httpx client, error-envelope translation
   symbols.py       # EXCHANGE:TICKER resolver + market alias map
   derive.py        # 4h/1W/1M aggregation, indicator math, screener filter
@@ -140,7 +147,7 @@ tests/fixtures/mcp_tools.json
 
 ```toml
 [project.optional-dependencies]
-mcp = ["mcp>=1.9"]
+mcp = ["mcp>=2.3"]
 
 [project.scripts]
 tradeview-mcp = "app.mcp.server:main"
@@ -150,8 +157,10 @@ tradeview-mcp = "app.mcp.server:main"
 
 ## 6. Tool catalog — TradingView names, our data
 
-`R` read-only, `W` write. Defaults and argument names follow TradingView except
-where noted in **Bold**.
+`R` read-only, `W` write. Names and argument names follow TradingView. Defaults
+follow TradingView where the same capability exists; the per-tool notes call out
+differences, and any optional TradingView argument this app does not accept is
+named rather than silently ignored.
 
 ### 6.1 Watchlists — 8/8 parity
 
@@ -174,6 +183,9 @@ Notes:
   field the UI can show later. Same migration style as `paper_orders`.
 - Destructive (`delete_watchlist`) is included because TV ships it. Marked
   destructive so clients that gate on that hint can ask first.
+- `get_active_watchlist` is advertised as a write tool because TV marks it one
+  (it can create the default list). It is still registered when writes are off;
+  in that case it returns the note instead of creating anything.
 
 ### 6.2 Market data — 1/3
 
@@ -218,10 +230,10 @@ and a fake id would break clients that render it.
 | Tool | Arguments | Backed by |
 | --- | --- | --- |
 | `get_screener_columns` | `market?`, `group?`, `search?` | static catalog in `derive.py` |
-| `run_screener` | `market?`, `filters?`, `sort_by?`, `sort_order?`, `limit?`, `columns?`, `symbol_types?`, `filter_preset?`, `symbolset?` | `/symbols` pages (cached) + `/quotes` for explicit sets |
+| `run_screener` | `market?`, `filters?`, `sort_by?`, `sort_order?`, `limit?` (default 50, cap 500), `columns?`, `symbol_types?`, `filter_preset?`, `symbolset?` | `/symbols` pages (cached) + `/quotes` for explicit sets |
 | `get_symbol_data` | `symbol`, `columns?` | `/symbols/{symbol}` + `/quote` |
 | `get_symbol_data_batch` | `symbols[]` ≤ 50, `columns?` | `/quotes` + `/symbols` |
-| `get_technicals_rating` | `symbol`, `interval` | `/history` + `derive.py` |
+| `get_technicals_rating` | `symbol`, `interval` (1m–1h or `1D`; `4h`/`1W`/`M` are aggregated by `get_ohlcv`, not here) | `/history` + `derive.py` |
 
 **`run_screener` has a real constraint, and the tool description will say so.**
 We have 13,000+ directory rows with static fields and no bulk quote endpoint, so:
@@ -261,13 +273,15 @@ candles; no new endpoint.
 `get_news_story` is **partial and says so**: our feed carries `summary` and
 `url` but not the article body, so it returns `summary`, `short_description`,
 `link`, `provider`, `full_text_available: false`. It never fetches the
-publisher's page — that is scraping, and their terms vary.
+publisher's page — that is scraping, and their terms vary. It accepts only `id`;
+TradingView's `lang`, `user_prostatus` and `user_country` are omitted because the
+cached feed is English and reads no user entitlements.
 
 ### 6.6 Alerts — 8/8, the one group that needs new backend work
 
-Today alerts live in `localStorage` and are evaluated by the browser while the
-tab is open (`evaluateAlerts` in `app.js`). That cannot back an MCP tool: an
-agent creating an alert at 02:00 would get nothing when the tab is closed.
+Alerts originally lived in `localStorage` and were evaluated by the browser
+while the tab was open. That cannot back an MCP tool: an agent creating an alert
+at 02:00 would get nothing when the tab is closed.
 
 So this group ships with a small server-side alert store:
 
@@ -277,8 +291,10 @@ alerts(id, symbol, price, condition, resolution, name, message,
 alert_events(id, alert_id, fired_at, price, delivered)
 ```
 
-- Evaluated inside the existing quote poll / reconcile loop, one price check per
-  active alert, no extra upstream calls.
+- Evaluated by a background task started in the FastAPI lifespan (not by a
+  browser poll), one batched quote read per active symbol. The interval is
+  `alert_poll_seconds` (15 s by default) and quote caching means the UI poll and
+  the evaluator share upstream work.
 - `paper`-style 501 stubs in Rust keep API parity honest.
 - The web UI switches from `localStorage` to `/alerts`, which is a net gain: alerts
   survive a closed tab. Existing local alerts migrate on first load.
@@ -296,7 +312,9 @@ alert_events(id, alert_id, fired_at, price, delivered)
 
 Delivery is in-app only: no email, push or webhooks. TV excludes webhooks for
 2FA reasons; we exclude them because there is no outbound channel, and the tool
-says so in `delivered: false` rather than pretending.
+says so in `delivered: false` rather than pretending. The notification flags
+(`email`, `mobile_push`, `popup`) and the raw `conditions` payload are therefore
+not accepted as arguments.
 
 ### 6.7 Pine scripts — 0/8, one replacement
 
@@ -400,7 +418,7 @@ Prompts beyond the guides: `market_brief`, `book_review`, `pre_trade_check`.
 | 8 × Pine tools | no Pine parser, chart server or strategy tester | would mean building Pine; out of scope |
 
 Two of these are genuinely cheap later: EDGAR documents and a macro calendar are
-both free-ish and would move coverage to 27/38. They are listed as M6, not
+both free-ish and would move coverage to 28/38. They are listed as M6, not
 promised.
 
 ---
@@ -481,23 +499,45 @@ UI migration from `localStorage`, the eight alert tools.
 **M5 — distribution.** Streamable HTTP + token, `uvx tradeview-mcp`, client
 snippets for Claude, Claude Code, Codex, Cursor, docs page, frozen schema.
 
-**M6 — optional parity.** EDGAR `get_documents`; macro calendar. Moves coverage
-to 27/38.
+**M6 — optional parity.** EDGAR `get_documents` and `get_document_view`; macro
+calendar. Moves coverage to 28/38.
 
 ---
 
-## 14. Decisions I need from you
+## 14. Decisions taken
 
 1. **`get_technicals_rating` honesty.** Keep TV's name with `method:
-   tradeview_local_v1` and a documented subset — or drop it and ship
-   `get_technicals` so nobody confuses our rating with theirs? I lean to keeping
-   the name, because prompt compatibility is the whole point.
-2. **Alerts.** Full server-side store (M4, ~500 lines + UI migration) or skip the
-   group for now and ship 27 tools? TV has 8 alert tools; leaving them out is the
-   single biggest gap after Pine.
-3. **Watchlist writes.** Include `delete_watchlist` as TV does, or keep deletes
-   out and accept 7/8?
-4. **Writes default.** Off unless `--allow-writes`, or on for stdio with the
-   notional cap so a demo works out of the box?
-5. **Scope order.** M1→M2→M3 as listed, or pull paper forward because it is our
-   differentiator?
+   tradeview_local_v1` and a documented subset. The payload says the number is
+   not TradingView's proprietary Recommend aggregate.
+2. **Alerts.** Full server-side store, evaluator and `/alerts` routes, with the
+   web UI migrated off `localStorage`. Delivery is explicitly `in_app`, with
+   `delivered: false` on events; there is no email or push channel to pretend
+   otherwise.
+3. **Watchlist writes.** Included, `delete_watchlist` among them, and marked
+   destructive so clients can ask first. `get_active_watchlist` carries a write
+   hint like TV's, since it may create the default list.
+4. **Writes default.** Off. Paper, watchlist and alert writes exist only with
+   `--allow-writes` or `TRADEVIEW_MCP_ALLOW_WRITES`.
+5. **Scope order.** M1→M2→M3, then M4 alerts and M5 distribution. All five are
+   implemented; M6 (EDGAR documents, macro calendar) remains optional.
+
+### Implementation notes
+
+- Pinned to the installed MCP Python SDK 2.3.0 (`MCPServer`; the old `FastMCP`
+  name is gone). Tools are registered through a small registry that keeps the
+  guide prompt, `inputSchema`, annotations and error envelope in one place.
+- Tool bodies return a small `Outcome` object; the registry converts it to one
+  markdown text block and `structuredContent`. SDK argument-validation failures
+  are caught at the server and returned as `invalid_argument`, not a raw stack
+  trace.
+- Aggregation and indicators run in the adapter, exactly as §3 requires. The API
+  gained only the alert store/routes and the watchlist `description`/`position`
+  columns.
+- `get_news_story` is partially supported: it returns the feed summary and link
+  with `full_text_available: false`. The five economic/document/calendar tools
+  and the eight Pine tools answer `not_supported`.
+- Omitted capabilities stay out of `list_tools` but are recognised by name:
+  calling one returns a structured `not_supported` answer with the missing
+  source, rather than “unknown tool”.
+- Tests: 192 MCP-specific cases across the six files in §12, plus 28 alert
+  service/API cases. The full Python suite is green (376 passed, 1 skipped).

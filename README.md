@@ -56,8 +56,9 @@ Method and the remaining eight risks: [`docs/rust-rewrite-review.md`](docs/rust-
 - **Screener** — every US, Xetra and LSE listing in one table with market tabs;
   filter by type, sector, currency and text; sort by market cap, change or name;
   CSV export; on-demand quotes.
-- **News & alerts** — per-symbol and market headlines, plus local price alerts
-  evaluated while the tab is open.
+- **News & alerts** — per-symbol and market headlines, plus server-side price
+  alerts stored in SQLite and evaluated on the server, so a level can fire with
+  no browser tab open. Delivery is in-app; there is no email or push channel.
 - **Paper trading** — your own simulated account in local SQLite: market, limit,
   stop and stop-limit orders, bracket take-profit/stop-loss exits that cancel
   each other (OCO), deposits and withdrawals, one-click position close,
@@ -144,6 +145,64 @@ PORT=8001 WEB_DIR=app/web DATA_DIR=data ./target/release/tradeview &
 .venv/bin/python scripts/parity_report.py     # must print PASS (0 endpoints differ)
 ```
 
+## MCP server
+
+`tradeview-mcp` exposes the terminal to Claude, Codex, Cursor and other MCP
+clients with **25 TradingView-compatible tool names** plus eight simulated paper
+tools, `list_markets` and `run_indicator` — 35 tools in total. It proxies the
+running API at `TRADEVIEW_BASE_URL` (`http://127.0.0.1:8000` by default); start
+the terminal first. Market data is delayed, paper trading is simulated, and
+alert delivery is in-app only. The 13 TradingView capabilities with no local
+source return an honest `not_supported` answer instead of invented data.
+
+```bash
+.venv/bin/python -m pip install -e ".[mcp]"
+# Start the terminal in another shell: uvicorn app.main:app --port 8000
+.venv/bin/tradeview-mcp                 # stdio, read tools only
+.venv/bin/tradeview-mcp --allow-writes  # register watchlist, paper and alert writes
+```
+
+Client snippets (use absolute paths):
+
+**Claude Desktop** (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "tradeview": {
+      "command": "/absolute/path/to/tradeview/.venv/bin/python",
+      "args": ["-m", "app.mcp.server"],
+      "env": { "TRADEVIEW_BASE_URL": "http://127.0.0.1:8000" }
+    }
+  }
+}
+```
+
+**Claude Code:**
+
+```bash
+claude mcp add tradeview -- /absolute/path/to/tradeview/.venv/bin/python -m app.mcp.server
+```
+
+**Codex** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.tradeview]
+command = "/absolute/path/to/tradeview/.venv/bin/python"
+args = ["-m", "app.mcp.server"]
+```
+
+**Cursor** (`.cursor/mcp.json`): same `mcpServers` object as Claude Desktop.
+
+Writes stay off unless `--allow-writes` or `TRADEVIEW_MCP_ALLOW_WRITES=true` is
+set. Other limits: `TRADEVIEW_MCP_MAX_NOTIONAL` (25000), `TRADEVIEW_MCP_MAX_ROWS`
+(5000), `TRADEVIEW_MCP_MAX_BYTES` (262144), `TRADEVIEW_MCP_RPS` (5), and
+`TRADEVIEW_MCP_AUDIT` (`data/mcp-audit.jsonl`, hashed arguments). For Streamable
+HTTP, pass `--transport http --port 8765`; binding a non-loopback address
+requires `TRADEVIEW_MCP_TOKEN`, and the endpoint is `/mcp` with
+`Authorization: Bearer <token>`. Full catalog and design notes:
+[`docs/mcp-server-plan.md`](docs/mcp-server-plan.md).
+
 ## Project layout
 
 ```
@@ -217,7 +276,7 @@ atomic (temp file + `os.replace`).
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest        # Python: 137 passed, 1 skipped
+.venv/bin/python -m pytest        # Python: 376 passed, 1 skipped
 cargo test                        # Rust: 23 passed
 cargo clippy -- -D warnings
 ```
@@ -243,7 +302,7 @@ routes, calendars and the breaker lifecycle (open → fallback → half-open →
 - [x] **Paper trading** — account, orders, positions, P&L and a personal
       dashboard ([plan and limits](docs/paper-trading-plan.md))
 - [ ] Rust port of the paper engine with parity fixtures
-- [ ] **MCP server** so other AI agents can read the terminal and trade the
+- [x] **MCP server** so other AI agents can read the terminal and trade the
       simulated book, with TradingView-compatible tool names
       ([plan](docs/mcp-server-plan.md))
 - [ ] Multi-currency paper accounting (Xetra/LSE positions)
@@ -254,8 +313,8 @@ routes, calendars and the breaker lifecycle (open → fallback → half-open →
 - Quotes are **delayed** free data and every surface says so.
 - Intraday depth is provider-limited; charts show `partial coverage` when a range
   is not fully cached.
-- Alerts and drawings live in the browser (localStorage); alerts only run while a
-  Tradeview tab is open.
+- Alerts are stored and evaluated on the server, so they fire with no tab open;
+  delivery is in-app only. Drawings still live in the browser (localStorage).
 - Paper trading is a **simulation over delayed quotes**. It never contacts a
   broker, needs no keys, and its fills are the last delayed price plus 5 bps of
   modelled slippage — not real executions. Nothing in Tradeview is investment
