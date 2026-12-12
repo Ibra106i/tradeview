@@ -1,0 +1,15 @@
+{
+  "slug": "chart-shell",
+  "scenario": "docs/evidence/scenarios/chart-shell.json",
+  "started_at": "2026-12-12T11:27:21.449Z",
+  "elapsed_ms": 21422,
+  "exit_code": 1,
+  "stderr_tail": [
+    ""
+  ],
+  "error": {
+    "code": "provider_timeout",
+    "message": "REA's capture_browser_scenario operation reached its 20000ms server/provider deadline. This is not a client-side timeout; extending only the MCP client's deadline does not change this budget.",
+    "retryable": true
+  }
+}

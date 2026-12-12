@@ -1,0 +1,83 @@
+{
+  "feature": "chart-layouts",
+  "scenario": null,
+  "captured_at": "2026-12-12T21:45:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can the single-chart engine host 1/2/4 independent panes without a second copy of the toolbar, legend or drawing logic?",
+    "Does a 4-chart layout with different symbols and chart types survive a reload?"
+  ],
+  "findings": [
+    {
+      "claim": "Panes are cells in a CSS grid, and `chart` stays a pointer to the active pane's Chart. Because every existing control (timeframe, chart type, indicators, log, compare, snapshot, drawings, paper overlay) already talks to `chart`, multi-chart needed no per-control changes.",
+      "type": "derived",
+      "evidence": "app/web/js/panes.js; app/web/js/app.js paneCharts/setActiveChart/syncCharts",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Each pane tracks its own symbol, timeframe and chart type in `state.panes`, persisted under `layout`, `panes` and `activePane`. The active pane's fields are mirrored into `state.symbol`/`state.tf`/`state.chartType`, so the header, watchlist highlight and right panel stay correct.",
+      "type": "observed",
+      "evidence": "store.js state/panes; probe: after choosing pane 2 and opening NVDA, panes were [AAPL, NVDA] with chart0 AAPL and chart1 NVDA",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A 4-chart layout with four different symbols and four different chart types survives a real reload. Run B booted with defaults reset to one chart and still restored the saved 2x2 grid from localStorage.",
+      "type": "observed",
+      "evidence": "docs/evidence/chart-layouts/four-panes.png and four-after-reload.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Only the active pane loaded at boot; background cells stayed blank until clicked. `loadRestoredPanes()` now fills every restored cell after the first symbol loads.",
+      "type": "observed",
+      "evidence": "first 4-up capture showed three 'no data' cells; after the fix all four render (four-panes.png)",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Shrinking the layout silently dropped the focused pane. It now moves the focused pane to the front and keeps it active, so switching from 4 charts to 1 shows the chart you were looking at.",
+      "type": "observed",
+      "evidence": "panes.js shrinkKeepingActive; probe: focused NVDA on a 2-chart layout, then layout 1 -> symbol NVDA, 1 cell, 1 chart, 501 bars",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Every pane loads and renders independently: a 2x2 grid of AAPL candles, MSFT candles, NVDA line and TSLA area all drew their own axes, legends and volume panes.",
+      "type": "observed",
+      "evidence": "docs/evidence/chart-layouts/four-panes.png",
+      "confidence": "high",
+      "unknown_next": null
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/panes.js",
+      "app/web/js/app.js",
+      "app/web/js/store.js",
+      "app/web/index.html",
+      "app/web/css/app.css",
+      "scripts/test-panes.mjs"
+    ],
+    "decisions": [
+      "One engine, N instances. `chart` points at the active pane so every existing control keeps working unchanged.",
+      "Pane records are plain data ({symbol, tf, chartType}); runtime objects (Chart, AbortController, request sequence) live in parallel arrays.",
+      "Per-pane request sequence and AbortController, so a slow pane cannot overwrite a newer load or a different pane.",
+      "Drawings save against the pane's own symbol/timeframe, not the globally active one.",
+      "Layout changes only rebuild cells when the cell count changes; growing fills new cells from the focused pane, shrinking keeps the focused pane.",
+      "Indicators, log scale and split/dividend adjustment stay global and are applied to every pane."
+    ],
+    "deviations": [
+      "Indicators, log scale and adjustment are shared by all panes rather than per-pane. Per-pane indicator state is the natural next step.",
+      "The drawing rail is rendered once, in the first cell, and applies to whichever pane is active.",
+      "Compare is applied to the active pane only, not to every pane.",
+      "Grid splits are fixed halves (1fr) with a 1px gutter; draggable split ratios are not implemented.",
+      "At 1200px wide the toolbar already clipped its right-hand buttons (ADJ/LOG/camera) before this phase; the layout control is only visible on wider viewports. Unchanged by this work."
+    ]
+  },
+  "verification": {
+    "method": "node --test scripts/test-panes.mjs (14 tests: cell counts, clamping, fill/truncate rules, field repair, immutability, focused-pane preservation) plus live captures and boot-time probes of the running app.",
+    "result": "pass"
+  }
+}

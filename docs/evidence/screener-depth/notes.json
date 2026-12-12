@@ -1,0 +1,128 @@
+{
+  "feature": "screener-depth",
+  "scenario": null,
+  "captured_at": "2026-12-12T18:45:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can one screener cover every venue the terminal trades without pretending they all come from the same source?",
+    "Can a user narrow 7,000 rows with a typed filter, see why a filter is invalid, and keep a view for later?",
+    "Do saved screens and the chosen columns survive a navigation without a server round-trip?",
+    "Does a screen saved on one venue load correctly after switching to another?"
+  ],
+  "findings": [
+    {
+      "claim": "One market tab set now covers six venues: US 7,498, DE 2,384, L 3,429, HK 8,006, KA 761, TW 10,000. Five directories are built from Yahoo's screener; Hong Kong uses HKG, Taiwan uses TAI. Quotes and daily history were confirmed live for 0700.HK, 2330.TW, 2395.TW, 3774.HK and OGDC.KA through the same /quotes and /history routes the chart uses.",
+      "type": "observed",
+      "evidence": "GET /symbols/markets; app/data/directory/{hk,tw,ka}.json; live /quotes and /history probes; headless tab probe HK:0700.HK, KA:786.KA, TW:2330.TW, US:AAPL",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Pakistan is not in Yahoo's screener at all: exchange KAR, PSX, KHI and every region variant returns total=0, while quotes for OGDC.KA and LUCK.KA work (exchange KAR, market pk_market). Its listing therefore comes from the PSX data portal's instrument master instead of Yahoo.",
+      "type": "observed",
+      "evidence": "screener POSTs for KAR/PSX/KHI/PSE returned total=0; /v7/finance/quote resolved OGDC.KA and LUCK.KA; scripts/build_directory.py _psx_rows",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The PSX portal guards /symbols with a rotating key: a bare GET returns 403, but scraping \"_k\" out of the portal HTML and sending it as X-Req-Id with X-Requested-With: XMLHttpRequest returns the full 1,077-row JSON list. 316 rows are debt, rights or term-finance certificates; after excluding those and skipping unchartable names the KA directory is 761 rows, 9 of them ETFs.",
+      "type": "observed",
+      "evidence": "403 before the key, 200 with it; isDebt=true rows skipped; names containing \"(right\" or \"tfc\" skipped; app/data/directory/ka.json",
+      "confidence": "high",
+      "unknown_next": "The key is issued per page load and is undocumented; a portal change would only break the build script, not the app."
+    },
+    {
+      "claim": "The filter DSL is one pure module, not page code. Bare words search symbol/name/sector, field:value is a case-insensitive contains, = and == are exact, and numeric fields accept k/m/b/t and %. Bad input is an error with a sentence, never a silent match-everything: an unknown field, an unclosed quote, a missing comparison or a non-number all produce a note and zero rows.",
+      "type": "observed",
+      "evidence": "app/web/js/screener-filter.js; scripts/test-screener.mjs 6 filter tests; headless pe>20 -> \"unknown field \\\"pe\\\"\"; sector:Technology -> 56 matches; mktcap>1t -> 17 matches",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Quote-dependent terms (price, change, volume) cannot be evaluated from the directory alone, so the parser reports needsQuotes and the page says so instead of silently emptying the table. The Load quotes batch is taken from the quote-independent part of the filter, not from the filtered result, so it still has symbols to fetch.",
+      "type": "observed",
+      "evidence": "headless price>100 -> \"price, change and volume need quotes — press Load quotes.\" and 0 rows; after Load quotes, sector:Technology mktcap>100b -> 29 matches · quotes: 29",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Saved screens are a whitelisted round-trip. Name, market, filter, type, sector, currency, sort, rule and columns survive JSON; unknown keys are dropped, lengths clamped, and junk rows ignored. Identity is the case-insensitive name, so re-saving \"tech\" over \"Tech\" updates the existing entry and keeps its id instead of appending a duplicate.",
+      "type": "observed",
+      "evidence": "app/web/js/screener-screens.js; scripts/test-screener.mjs round-trip, whitelist, replace-on-save and tolerant-read tests; headless saved_store after save and [] after delete",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The column chooser drives both the header and every cell from the same normalized list, so the two cannot drift; the empty-state colspan follows it too. The choice is stored under tradeview.tv.screener.columns and was still in effect after leaving the page and returning: Symbol|Ccy|Mkt cap|Last|Change|Volume.",
+      "type": "observed",
+      "evidence": "headless probe: hide name+sector -> head_hidden=Symbol|Ccy|Mkt cap|Last|Change|Volume; goto('markets') then back -> head_after_return identical; columns_store persisted",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A screenshot exposed a data bug the assertions had missed: the curated universe's three foreign watchlist names (OGDC.KA, 3774.HK, 2395.TW) were being merged into the US directory, so the United States tab listed a PSX row. The merge now keeps only universe rows whose venue is US; US went from 7,507 to 7,498 rows and directory.get still resolves each foreign symbol from its own venue.",
+      "type": "observed",
+      "evidence": "docs/evidence/screener-depth/saved-screens.png before/after; app/services/directory.py _merge_universe; tests/test_directory.py fixture with OGDC.KA asserts it is absent from US and resolves on KA",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Loading a screen saved on another venue was broken in the first implementation: the market field was stored but applyScreen ignored it, so a Taiwan screen applied its filter to the US rows. pendingScreen existed but was never set. After the fix, loading the TW screen while on US switched to the TW tab, restored mktcap>1t, and showed 14 matches starting at 2330.TW.",
+      "type": "observed",
+      "evidence": "negative probe tab=US filter=mktcap>1t first=AAPL; fixed probe tab=TW filter=mktcap>1t meta=14 matches first=2330.TW; app/web/js/pages.js applyScreen",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The DSL composes with the server-side rule instead of replacing it: filtering to sector:Technology and applying close > sma(close, 50) over the first 25 rows yielded 7 matches, reported as \"7 matches · rule 7/25\". Clearing the rule restores the filtered list without a refetch.",
+      "type": "observed",
+      "evidence": "headless probe rule_meta=7 matches · rule 7/25; /screen contract from Phase 8 unchanged",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "At 500x757 the controls wrap into four rows and the table scrolls horizontally; nothing overflows the document. At 1600x1000 the full eight-column table, the filter and both popovers fit without covering the page head.",
+      "type": "observed",
+      "evidence": "docs/evidence/screener-depth/filter-mobile.png, filter-columns.png; headless probes at 1600x1000 and 500x757",
+      "confidence": "high",
+      "unknown_next": "Headless Chrome clamps a 390 px request to a 500 px viewport, so narrower phones were not rendered."
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/screener-filter.js",
+      "app/web/js/screener-screens.js",
+      "app/web/js/pages.js",
+      "app/web/css/app.css",
+      "app/services/directory.py",
+      "app/api/routes_symbols.py",
+      "scripts/build_directory.py",
+      "scripts/test-screener.mjs",
+      "tests/test_directory.py"
+    ],
+    "decisions": [
+      "Keep filter parsing and screen storage as pure modules with no DOM, so their tests are fast and a page refactor cannot change their semantics.",
+      "Treat an unknown filter field or an unclosed quote as an error with zero rows. A filter that quietly ignores what it does not understand is worse than one that says so.",
+      "Detect quote-dependent terms in the parser and surface a prompt, rather than evaluating them as false and leaving an unexplained empty table.",
+      "Take the quote batch from the quote-independent part of the filter; otherwise a price filter would leave Load quotes with nothing to load.",
+      "Drive the table head, rows and empty-state colspan from one normalized column list, so hiding a column cannot desynchronize the header.",
+      "Use the case-insensitive name as screen identity, so saving the same view twice updates it instead of growing a duplicate list.",
+      "Store screens and columns in localStorage rather than server-side; a screen is a view of offline data, not shared account state.",
+      "Treat a foreign market's symbol list as a different venue, never as extra US rows; merge the curated list only when its venue is US."
+    ],
+    "deviations": [
+      "Taiwan is capped at 10,000 rows although Yahoo reports 14,986; offsets past 10,000 return repeated pages, so the builder dedupes them but still spends the calls.",
+      "Pakistan has no market cap and some rows have no sector; KA therefore sorts by symbol and its market-cap column is mostly empty.",
+      "Hong Kong and Taiwan rows carry no sector labels because Yahoo's screener does not return them for those exchanges.",
+      "The table still paints at most 400 rows and a quote batch covers at most 98 symbols; filtering thousands of rows is local, but quoting them is not.",
+      "Saved screens and the column set are per-browser localStorage, with no account sync and no server-side shareable screen.",
+      "The filter is substring and comparison based; there is no regex, OR grouping or saved-from-a-formula syntax.",
+      "Loading a screen from another venue re-renders the whole page and refetches that directory; there is no per-venue hydration in place.",
+      "REA and the tradeview MCP server were disconnected; findings are repo-local plus live probes against the running app."
+    ]
+  },
+  "verification": {
+    "method": "pytest 464 passed / 1 skipped / 1 deselected, including the six-market test_directory.py (19); ten node --test suites totalling 103 assertions, including test-screener.mjs (13); live GET /symbols/markets and per-venue /symbols; live /quotes and /history for HK, TW and KA symbols; headless probes for the filter DSL, invalid filters, quote-dependent filters, column persistence across navigation, save/load/delete of a screen, cross-venue screen loading, all six market tabs, and the Phase 8 rule still narrowing the filtered list; screenshots at 1600x1000 and 500x757.",
+    "result": "pass"
+  }
+}

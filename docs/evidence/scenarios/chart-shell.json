@@ -1,0 +1,8 @@
+{
+  "slug": "chart-shell",
+  "note": "Minimal window on the chart page: no console, no bodies, 5 transactions. Tests whether a tight event budget fits REA's fixed 20s capture deadline on a page that never goes network-idle.",
+  "url": "https://www.tradingview.com/chart/?symbol=NASDAQ:AAPL",
+  "viewport": { "width": 1280, "height": 720 },
+  "actions": [],
+  "capture": { "events": [], "max_transactions": 5 }
+}

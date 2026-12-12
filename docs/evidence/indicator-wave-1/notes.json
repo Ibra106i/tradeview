@@ -1,0 +1,63 @@
+{
+  "feature": "indicator-wave-1",
+  "scenario": null,
+  "captured_at": "2026-12-12T16:41:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Do the twelve new studies match an independent implementation of the published formulas?",
+    "Do they render without special-casing the draw loop?"
+  ],
+  "findings": [
+    {
+      "claim": "All twelve studies match a Python/numpy reference on the same deterministic series (200 minute bars; 40 daily bars for session pivots) within 1e-6.",
+      "type": "derived",
+      "evidence": "scripts/indicator_reference.py -> tests/fixtures/indicator-reference.json; scripts/test-indicators.mjs -> 'indicator values match the Python reference'",
+      "confidence": "high",
+      "unknown_next": "TradingView's own values cannot be captured (fixed 20 s page deadline), so parity here means parity with the published formulas, not with their renderer."
+    },
+    {
+      "claim": "A real bug surfaced from the reference diff: `atrWilder` returned an n-1 array, shifting every ATR-based series by one bar and skewing Supertrend/Keltner by a constant.",
+      "type": "observed",
+      "evidence": "supertrend.up[0] diff 0.061 before the fix; exact match after",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Overlays (Keltner, Donchian, Ichimoku, Supertrend, PSAR, Pivots) and panes (Stochastic, ADX/DMI, CCI, W%R, OBV, MFI) render from descriptors with only two new primitives: a band fill colour and a dots style.",
+      "type": "observed",
+      "evidence": "docs/evidence/indicator-wave-1/overlays.png and panes.png captured from the running app",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Pivot levels only appear once a second ET session exists, so on a single intraday session the study is correct but blank.",
+      "type": "derived",
+      "evidence": "scripts/test-indicators.mjs registry test runs pivots on the daily fixture for this reason",
+      "confidence": "high",
+      "unknown_next": "Decide whether the UI should say 'needs two sessions' instead of drawing nothing."
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/indicators.js",
+      "app/web/js/studies/registry.js",
+      "app/web/js/chart.js",
+      "scripts/indicator_reference.py",
+      "scripts/test-indicators.mjs"
+    ],
+    "decisions": [
+      "Smoothing follows Wilder/trading convention: RMA for ATR and ADX, SMA seed for %K smoothing, EMA for the Keltner basis.",
+      "Supertrend is split into up/down arrays so per-direction colouring needs no segment renderer.",
+      "PSAR is a dots plot; the generic overlay loop dispatches on plot style.",
+      "Ichimoku displacements are baked into the arrays (senkou +26, chikou -26), so the chart stays index-aligned with the candles."
+    ],
+    "deviations": [
+      "Momentum/flow pane scaling is automatic including reference levels rather than fixed 0-100. RSI keeps its fixed scale because it shipped that way.",
+      "No defaults were added to the reference library docs; parameter defaults are TradingView's (14/3/3, 14, 20, 14, 0.02/0.2, 9/26/52, 10/3, 14, 20/10/2, 20)."
+    ]
+  },
+  "verification": {
+    "method": "node --test scripts/test-indicators.mjs (13 tests: 12 known-value/invariant cases and one full reference diff) plus screenshots of overlays and panes.",
+    "result": "pass"
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "feature": "study-engine",
+  "scenario": null,
+  "captured_at": "2026-12-12T16:34:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can every existing indicator render from a declarative registry with no visual change?",
+    "Does the registry survive a canvas with several panes?"
+  ],
+  "findings": [
+    {
+      "claim": "The pre-registry pane geometry is reproduced exactly by `layoutPanes` + `SEPARATE_ORDER` for 600x400 and 1440x900 across all legacy indicator combinations.",
+      "type": "derived",
+      "evidence": "scripts/test-studies.mjs -> 'layout matches the legacy algorithm across indicator combinations'; reference implementation kept verbatim in the test",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Registry compute returns the same arrays as the raw indicator functions for all eight legacy studies.",
+      "type": "derived",
+      "evidence": "scripts/test-studies.mjs -> 'registry compute matches the raw indicator functions'",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The chart renders RSI and MACD panes from the registry with the same stacking order as before (MACD bottom, RSI middle, volume top).",
+      "type": "observed",
+      "evidence": "docs/evidence/study-engine/parity-rsi-macd.png captured from the running app at 127.0.0.1:8000 with RSI+MACD forced on",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "On a 320x240 canvas three panes cannot coexist with the 120 px minimum price chart, so the guard trades pane height for price-chart height instead of producing an 8 px chart.",
+      "type": "derived",
+      "evidence": "scripts/test-studies.mjs cramped branch; legacy main height 8 px for macd+rsi+volume at 320x240",
+      "confidence": "high",
+      "unknown_next": null
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/studies/registry.js",
+      "app/web/js/studies/layout.js",
+      "app/web/js/chart.js",
+      "app/web/js/app.js"
+    ],
+    "decisions": [
+      "A study is data (compute + plots + pane); chart.js owns pixels only.",
+      "Legacy pane ids keep bespoke painters ('rsi', 'macd', 'volume') so phase 1 changes no pixels; new studies use the generic 'line' painter.",
+      "Pane order is a separate contract (SEPARATE_ORDER) because it is the one thing a new study must not move.",
+      "The indicator menu is generated from the registry, so a new study needs no shell edit."
+    ],
+    "deviations": [
+      "Plan named studies/render.js; the generic renderer lives in chart.js as `_linePane` to avoid a second draw loop. Splitting it out is a pure move, deferred until it earns its keep."
+    ]
+  },
+  "verification": {
+    "method": "node --test scripts/test-studies.mjs (9 tests) plus rendered screenshots of the running app.",
+    "result": "pass"
+  }
+}

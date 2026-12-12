@@ -1,0 +1,92 @@
+{
+  "feature": "chart-types",
+  "scenario": null,
+  "captured_at": "2026-12-12T17:05:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can Renko, Kagi, Line Break, Point & Figure and Range bars share the existing engine instead of a second renderer?",
+    "Does a type switch preserve drawings, exported images and compare series?"
+  ],
+  "findings": [
+    {
+      "claim": "Non-time types are a transform, not a renderer: each builder emits a synthetic bar space in index coordinates where every bar keeps the `ts` of the source candle that created or last extended it. The engine only needed a `source`/`data` split plus `_rebuild`, so panes, volume, legends, crosshair and studies keep working unchanged.",
+      "type": "derived",
+      "evidence": "app/web/js/chart-types.js; app/web/js/chart.js setData/setType/_rebuild/isNonTime",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Sizing comes from median ATR(14) through `defaultParam`, which is deterministic and needs no dialog: renko/point & figure one brick = 5, range = 10, kagi reverses at 0.5 x median ATR, line break reverses over 3 columns on AAPL daily.",
+      "type": "derived",
+      "evidence": "node: median ATR(14) on 501 AAPL daily bars = 5.99; defaultParam returns renko 5, range 10, pf 5",
+      "confidence": "high",
+      "unknown_next": "A settings dialog for brick/box size is still missing; changing it requires setChartParams from code."
+    },
+    {
+      "claim": "The first implementation of Point & Figure emitted 9,548 columns from 501 bars because the reversal was re-tested against the same source bar and flipped back and forth. Restricting a bar to extend-or-reverse-once yields 64 columns.",
+      "type": "observed",
+      "evidence": "pointFigure(AAPL daily) before: 9548 columns; after: 64",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Range bars overshot their configured height (6.1 vs 5) whenever the open sat inside the bar; the bar must close the instant its span reaches the range, at the extreme that completed it.",
+      "type": "observed",
+      "evidence": "scripts/test-chart-types.mjs 'range bars are all the configured height' failed with 6.099999 != 5 before the rewrite",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Point & figure glyphs fill whole boxes, so the top row reaches (to + 1) * box; the price scale must include it or the topmost X/O clips.",
+      "type": "derived",
+      "evidence": "chart-types.js pointFigure snap(); assertion 'high must cover the top box'",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Kagi axis labels looked out of order ('Aug 26, Jun 3, Dec 10') but were correct: kagi indices 36/73/109 map to 2025-08-26, 2026-06-03 and 2026-12-10. The 1d formatter simply omitted the year, and synthetic bar spaces compress several years into one screen.",
+      "type": "observed",
+      "evidence": "node: kagi(AAPL daily) idx 36 = 2025-08-26, idx 73 = 2026-06-03, idx 109 = 2026-12-10; chart.js _fmtAxis/_axisYearSpan",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The first axis tick is drawn at the plot's left edge, which sits under the floating drawing rail, so its first characters were painted over. It now starts clear of the rail.",
+      "type": "observed",
+      "evidence": "capture probe: L.left = 8, label drawn at x = 10, rail occupies 9-45; before/after crops in docs/evidence/chart-types/",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A type switch preserves drawings, compare and export. `setType` rebuilds only the bar space; drawings resolve by timestamp through `_tIndex`, compare matches by exact source ts, and `snapshot()` copies the canvas.",
+      "type": "observed",
+      "evidence": "docs/evidence/chart-types/renko-with-drawing-and-compare.png: seeded hline at 348.99 and MSFT compare on 80 Renko bricks, both drawn",
+      "confidence": "high",
+      "unknown_next": "A drawing anchored between two bricks snaps to the nearest brick, and the compare line steps where bricks share a source timestamp. Accepted as the cost of one coordinate system."
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/chart-types.js",
+      "app/web/js/chart.js",
+      "app/web/js/app.js",
+      "scripts/test-chart-types.mjs"
+    ],
+    "decisions": [
+      "One coordinate system: synthetic bars are indexed like real bars, so everything downstream is unchanged.",
+      "Every synthetic bar carries a real source timestamp, which keeps the axis, drawings and compare meaningful.",
+      "Non-time sizing is derived from median ATR(14), so charts are deterministic and screenshot-stable.",
+      "Default zoom is type-aware (80 bars for Renko/Kagi, 150 for Range) because a time-based bar count is meaningless for synthetic spaces.",
+      "Kagi lines are thick when rising and thin when falling; Point & Figure draws X and O per box."
+    ],
+    "deviations": [
+      "Sizing is automatic rather than dialog-driven; setChartParams exists but has no UI yet.",
+      "Line break on a relentless two-year uptrend legitimately produces 3-4 columns, so the chart looks sparse. Left as correct behaviour.",
+      "Acceptance cannot compare against TradingView's own renderer (fixed 20 s capture deadline), so it uses structural invariants plus a live render of the real app."
+    ]
+  },
+  "verification": {
+    "method": "node --test scripts/test-chart-types.mjs (12 tests: bar continuity, fixed range height, reversal depth, timestamp provenance, bounded P&F output, pass-through for time types) plus screenshots of all five types at docs/evidence/chart-types/.",
+    "result": "pass"
+  }
+}

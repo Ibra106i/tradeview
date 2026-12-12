@@ -1,0 +1,11 @@
+{
+  "slug": "smoke-harness",
+  "scenario": "docs/evidence/scenarios/smoke-harness.json",
+  "started_at": "2026-12-12T11:26:48.999Z",
+  "elapsed_ms": 1833,
+  "exit_code": 0,
+  "stderr_tail": [
+    ""
+  ],
+  "evidence_id": "ev_e1d4da2e1546522e03efe27888073acd86136e8b4d2d80e8fbbb042defa054b0"
+}

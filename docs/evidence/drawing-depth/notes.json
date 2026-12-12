@@ -1,0 +1,149 @@
+{
+  "feature": "drawing-depth",
+  "scenario": null,
+  "captured_at": "2026-12-13T00:10:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can one stored list per symbol serve every timeframe without duplicating each drawing once per timeframe?",
+    "Can a user complete all eight tools with the pointer alone: two-click shapes, three-click shapes, freehand, and text?",
+    "Does an edit on one timeframe leave drawings made on other timeframes intact?",
+    "Is undo safe when the symbol, timeframe or pane changes underneath it?"
+  ],
+  "findings": [
+    {
+      "claim": "All eight tools now draw end-to-end: hline, trend, rect, fib, channel, pitchfork, brush and text. A headless run that drives the real pointer path commits exactly eight objects, saves them under one key (AAPL|adj), and reloads them on the next read.",
+      "type": "observed",
+      "evidence": "headless probe /tmp/tvlocal/probe-drawings.js: types=hline,trend,rect,fib,channel,pitchfork,brush,text; count=8; store_keys=AAPL|adj; screenshots docs/evidence/drawing-depth/p10-tools.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A drawing carries its own timeframe and a scope of tf or all. Switching to 1h showed only the one drawing marked ALL (tf_1h_types=hline*); switching back to 1d restored all nine objects, so the per-timeframe filter is a view and not a delete.",
+      "type": "observed",
+      "evidence": "probe: tf_now=1h ;; tf_1h_types=hline* ;; tf_back_count=9; scopedDrawings tests in scripts/test-drawings.mjs",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Saving folds only the visible slice back into the stored series. Editing one drawing, deleting a shared one and adding a rectangle on 1d left the 1h drawing and its timeframe untouched (mergeDrawingView), so a timeframe switch cannot erase drawings made elsewhere.",
+      "type": "derived",
+      "evidence": "mergeDrawingView unit tests ('merge folds one view back without touching other timeframes', 'deleting a shared drawing removes it everywhere'); store.saveDrawings calls it on every commit",
+      "confidence": "high",
+      "unknown_next": "Concurrent edits from two tabs on the same symbol are last-write-wins; there is no cross-tab merge."
+    },
+    {
+      "claim": "The legacy symbol|tf|adj store migrates on first read, across a real reload. Seeded legacy keys became keys=AAPL|adj with stored=3, the 1h rectangle kept tf=1h, and the 1d chart showed only its own two objects.",
+      "type": "observed",
+      "evidence": "headless probe /tmp/tvlocal/probe-migrate.js across a location.reload(): keys=AAPL|adj ;; stored=3 ;; tfs=1d|1d|1h ;; chart=hline,trend ;; chart_tf=1d|1d; migrateLegacyDrawings test",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Magnet snapping was dead on arrival and the probe caught it: it read candle.o/h/l/c while candles carry open/high/low/close, so the snap produced a non-finite price and the commit threw. After the field fix a click 0.1% below a bar's high stored exactly that high (magnet_snap=true).",
+      "type": "observed",
+      "evidence": "first probe run: ERR TypeError: The provided double value is non-finite; then chart.js _snapPrice reading open/high/low/close; rerun magnet_on=true ;; magnet_snap=true",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Selecting a rectangle by clicking its fill was impossible; only its edges were hit-tested. A screenshot review found the gap, and rect fill now hit-tests at distance zero, while text stays grabbable only through its badge so a note does not block the chart underneath.",
+      "type": "observed",
+      "evidence": "p10-tools.png review; chart.js _distanceTo rect branch; probe selected=true on a line, rect fill verified by the same path",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Long channels and pitchforks painted over the price axis, because drawing geometry was not clipped to the plot. Adding a plot-rect clip keeps every shape inside the chart without changing hit-testing, which still uses the unclipped geometry.",
+      "type": "observed",
+      "evidence": "p10-tools.png before/after; chart.js ctx.rect(L.left, L.main.top, ...) clip before each shape",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Undo is scoped to (pane, symbol, timeframe), not to the pane alone. Applying a 1d snapshot to a 1h chart would treat every 1h drawing as deleted, so a symbol or timeframe change starts a fresh history and the old stack is not offered.",
+      "type": "derived",
+      "evidence": "app.js historyFor/paneSnapshotHistory keyed on symbol+tf; undoDrawings/redoDrawings/object tree all read paneSnapshotHistory; probe hist_depth=12 on 1d",
+      "confidence": "high",
+      "unknown_next": "History is per tab session and is not persisted; a reload starts with an empty stack."
+    },
+    {
+      "claim": "Scoping history was not enough: after a timeframe switch the undo button still showed its enabled state from the previous view, because the control only synced when a drawing changed. It now syncs on chart load. A 1h view reports an empty history, the button is disabled, and clicking undo leaves the 1h chart untouched instead of applying the 1d snapshot.",
+      "type": "observed",
+      "evidence": "probe /tmp/tvlocal/probe-history.js: first run h1_undo_disabled=false with h1_snapshot_null=true; after syncing on load h1_undo_disabled=true, h1_after_undo=0, back_1d_count=1, stored_tfs=1d|1h",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "An object tree makes drawings addressable without hunting for them on the chart: select, hide, promote to all timeframes, delete, plus undo/redo. The probe read nine rows for nine objects and each control changed state.",
+      "type": "observed",
+      "evidence": "probe: obj_rows=9 ;; hidden=true ;; scoped_all=true ;; stored_scope=1; screenshot docs/evidence/drawing-depth/p10-objects.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The side rail does not fit a phone. The old single-column rail inherited a left/top:50% placement and floated over the middle of a 500 px chart. Under 860 px the rail is now a wrapping bottom dock (two columns collapse with display: contents), which the mobile capture confirms.",
+      "type": "observed",
+      "evidence": "p10-mobile.png before/after; app.css @media (max-width: 860px) .draw-rail dock rule",
+      "confidence": "high",
+      "unknown_next": "The dock occupies about 76 px of chart height on a 757 px viewport; very short landscape screens are untested."
+    },
+    {
+      "claim": "The chart cannot prompt for text, so the text tool emits onTextRequest and the shell owns the dialog; the committed drawing stores a single line capped at 160 characters. The first run showed opts_text=undefined because a stale probe baseline had reverted app.js, not because the hook was missing.",
+      "type": "observed",
+      "evidence": "probe-text.js first run: opts_text=undefined, tool_after_click=text; after re-applying the wiring, the text tool committed a drawing with 'Gap fill watch'",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Verification tooling can silently undo a phase: /tmp/tvlocal/app.clean.js is both the injection baseline and the restore source, so restoring after an unrelated edit reverted the whole app.js wiring once. The baseline is now refreshed immediately after any app.js edit, and the probe asserts the wiring is present before it runs.",
+      "type": "derived",
+      "evidence": "grep onTextRequest|openDrawObjects returned 0 after a restore; wiring re-applied via /tmp/tvlocal/patch_app10.py; baseline re-copied",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The phase bar was twenty objects, and twenty is what a live run produced: 20 horizontal lines committed by pointer, 20 stored under AAPL|adj, 20 labels hit-testable, undo 20->19, redo 19->20, the object tree listing all 20 with a scrollable list, none visible on 1h, and all 20 back on 1d.",
+      "type": "observed",
+      "evidence": "probe /tmp/tvlocal/probe-twenty.js: count=20 ;; stored=20 ;; render=true ;; labels=20 ;; undo=19 ;; redo=20 ;; obj_rows=20 ;; scrollable=true ;; tf1h=0 ;; back=20",
+      "confidence": "high",
+      "unknown_next": "Headless virtual time does not advance performance.now, so a frame-time number for 20 objects is not measurable this way."
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/drawing-model.js",
+      "app/web/js/drawing-history.js",
+      "app/web/js/store.js",
+      "app/web/js/chart.js",
+      "app/web/js/app.js",
+      "app/web/index.html",
+      "app/web/css/app.css",
+      "scripts/test-drawings.mjs"
+    ],
+    "decisions": [
+      "Store drawings per symbol and adjustment (symbol|adj) with a tf and scope on each object, instead of one bucket per (symbol, timeframe). One list keeps a drawing's identity when it is promoted to all timeframes.",
+      "Filter the stored list into a view for the active timeframe and fold that view back with mergeDrawingView on save; the alternative, saving the view wholesale, deletes other timeframes' work.",
+      "Key undo history by (pane, symbol, timeframe). A snapshot is only meaningful for the view it was taken from.",
+      "Keep every rule that can be tested without a canvas in drawing-model.js and drawing-history.js, so the renderer only paints and the tests stay fast.",
+      "Normalize on read as well as on write; a hand-edited or half-written localStorage entry must never reach the renderer.",
+      "Hit-test a rectangle's whole fill, but keep text grabbable only through its badge so a note does not swallow chart clicks.",
+      "Leave a price label's old meaning intact: clicking the label offers an alert at that level, while clicking the geometry only selects.",
+      "Stage channel and pitchfork as three clicks and cancel staging on Escape before falling back to the cursor tool.",
+      "Split the rail into two columns on desktop and collapse to a wrapping bottom dock under 860 px, rather than shrinking the buttons until they are untappable."
+    ],
+    "deviations": [
+      "Selected drawings show anchors but cannot be dragged or reshaped; moving an object means deleting and redrawing it.",
+      "Brush strokes are capped at 2,000 points, dropping the oldest points past the cap.",
+      "Text is a single line of at most 160 characters with no styling, font size or alignment controls.",
+      "The object tree is a popover, not a docked panel; it does not list drawings whose timeframe is currently hidden.",
+      "Drawings live in per-browser localStorage with no account sync, so a second device starts empty and clearing site data removes them.",
+      "Undo history is per session and capped at 40 steps; it is not persisted across reloads.",
+      "Magnet snaps to the hovered bar's OHLC only, not to indicator values or other drawings.",
+      "There is no drawing-level lock, z-order control, or copy/paste between symbols."
+    ]
+  },
+  "verification": {
+    "method": "pytest 464 passed / 1 skipped / 1 deselected; 11 node --test suites, 115 assertions, 0 failures (test-drawings 12/12). Headless Chrome probes drove the real pointer path for all eight tools, undo/redo, selection, magnet, the object tree, a 1d to 1h switch and back, timeframe-scoped undo, and a legacy-store migration across a real reload; captures at 1600x1000 and 500x757.",
+    "result": "pass"
+  }
+}

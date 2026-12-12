@@ -1,0 +1,107 @@
+{
+  "feature": "bar-replay",
+  "scenario": null,
+  "captured_at": "2026-12-12T21:55:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can replay hide the future without a second data pipeline or a copy of the indicator engine?",
+    "Do play, step, seek and speed behave sanely at the first and last bar?"
+  ],
+  "findings": [
+    {
+      "claim": "Replay is a clock over the source series, not a new data path. The chart keeps the full series in `source` and rebuilds `data` from the bars up to the cursor; studies, the price scale, the legend and drawings therefore inherit the cutoff for free and cannot see the future.",
+      "type": "derived",
+      "evidence": "app/web/js/replay.js visibleBars; chart.js _rebuild/setReplay",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The clock is pure state, so its edge rules are testable without a browser: stepping stops at both ends, reaching the final bar pauses playback, and a speed of 7 snaps to 5 because only 1\u00d7/2\u00d7/5\u00d7/10\u00d7 are supported.",
+      "type": "derived",
+      "evidence": "scripts/test-replay.mjs, 14 tests",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Live probe: AAPL daily opens with 501 bars. Arming replay on the leftmost visible bar starts at source index 321 and rebuilds the chart with 322 bars; each step adds one; two virtual seconds of playback at 1\u00d7 added two more; exiting restored all 501 bars and hid the transport bar.",
+      "type": "observed",
+      "evidence": "boot probe: a={src:501,data:322,index:321}, b={data:324}, c={playing:true,index:325,data:326}, d={data:501,hidden:true}",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Speed control is wired to the timer rather than just the label: setting 10\u00d7 and playing for one virtual second advanced 9 bars (ten 100 ms ticks, the last one landing on the boundary).",
+      "type": "observed",
+      "evidence": "boot probe: {start:321, advanced:9} at 10\u00d7, series restored to 501 on exit",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A click on the chart seeks the replay cursor while a drag still pans, because `_down` records a tap and `_up` only seeks when the pointer moved less than 4 px.",
+      "type": "derived",
+      "evidence": "chart.js _down/_up onReplaySeek",
+      "confidence": "medium",
+      "unknown_next": "The tap/seek path was implemented but not exercised by an automated click; the probes drive the transport buttons and the seek function directly."
+    },
+    {
+      "claim": "Replay is bound to one pane. Switching panes, symbols, timeframe, chart type, adjustment or layout ends the replay instead of silently retargeting the clock at a different series.",
+      "type": "derived",
+      "evidence": "app.js stopReplayMode calls in openSymbol/changeTimeframe/setLayout/activatePane/toggleAdjust/type picker",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The on-chart REPLAY tag originally sat top-right and collided with the last-price marker; it now sits at the bottom of the price pane, left of the cursor line, where the legend and price marker cannot reach it.",
+      "type": "observed",
+      "evidence": "docs/evidence/bar-replay/armed.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A replay order fills at the cursor bar's close, not the live quote. Over HTTP on an isolated data dir, buying 10 AAPL at replay_price 80 filled at exactly 80.0 while the live quote was ~338, and the fill row is tagged quote_source='replay'.",
+      "type": "observed",
+      "evidence": "POST /paper/orders {replay_price:80} -> {status:filled, avg_fill_price:80.0}; GET /paper/fills -> [(80.0,'replay')]; limit+replay_price -> 400 'replay orders must be market orders'",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The ticket switches to replay mode: subtitle and estimate show the cursor price, order type is forced to Market, and take-profit/stop-loss are disabled because their triggers would be judged against the live quote.",
+      "type": "observed",
+      "evidence": "docs/evidence/bar-replay/replay-ticket.png; probe: sub='Replay fill at $276.13 (the bar under the cursor)', typeDisabled=true, tpDisabled=true",
+      "confidence": "high",
+      "unknown_next": null
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/replay.js",
+      "app/web/js/chart.js",
+      "app/web/js/app.js",
+      "app/web/index.html",
+      "app/web/css/app.css",
+      "scripts/test-replay.mjs",
+      "app/api/routes_paper.py",
+      "app/services/paper.py",
+      "app/web/js/trade-panel.js",
+      "tests/test_paper.py"
+    ],
+    "decisions": [
+      "One series, one cutoff. `source` is history; `data` is what the clock allows. No duplicate fetch or indicator path.",
+      "Replay opens paused on the leftmost visible bar, so arming it does not race the user's first look.",
+      "The zoom level is preserved when replay starts; the chart grows in from the left instead of refitting to a handful of bars.",
+      "The transport bar is its own row (play, step back/forward, speed, date and position, exit) so the existing toolbar keeps its width.",
+      "Keyboard: R toggles replay, Space plays/pauses, ignored while typing or when a button has focus.",
+      "Replay fills bypass the live session gate: a replay walks historical bars, so the current venue status is irrelevant.",
+      "Replay orders are market-only with no brackets; both restrictions are enforced server-side, not just hidden in the ticket."
+    ],
+    "deviations": [
+      "Replay applies to the active pane only and ends on pane switch; per-pane replay clocks are not implemented.",
+      "REA could not be used for this phase: the rea/tradeview MCP servers stayed disconnected after the workspace restart. Findings are repo-local and the transport was verified live.",
+      "No TradingView capture was possible either, for the same reason plus the provider's fixed 20 s deadline on the chart page."
+    ]
+  },
+  "verification": {
+    "method": "node --test scripts/test-replay.mjs (14) + pytest tests/test_paper.py (6 replay-fill tests) + HTTP fill at the replay price on an isolated data dir + live ticket probe and screenshot.",
+    "result": "pass"
+  }
+}

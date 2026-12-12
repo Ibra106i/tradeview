@@ -1,0 +1,8 @@
+{
+  "slug": "smoke-harness",
+  "note": "Harness self-check. Proves the scenario -> REA -> evidence -> notes pipeline works on a trivially small page, independent of any analysis target. Keep this scenario; it is the regression test for the harness itself.",
+  "url": "https://example.com/",
+  "viewport": { "width": 1280, "height": 720 },
+  "actions": [],
+  "capture": { "events": ["network"], "max_transactions": 20 }
+}

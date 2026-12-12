@@ -1,0 +1,14 @@
+{
+  "slug": "chart-default",
+  "note": "First capture: the default chart page for one liquid symbol, no actions. Establishes which API origins the page talks to before any feature tracing.",
+  "url": "https://www.tradingview.com/chart/?symbol=NASDAQ:AAPL",
+  "viewport": { "width": 1440, "height": 900 },
+  "color_scheme": "dark",
+  "timezone": "UTC",
+  "actions": [],
+  "capture": {
+    "events": ["network"],
+    "network": { "request_body": false, "response_body": false, "header_values": false },
+    "max_transactions": 200
+  }
+}

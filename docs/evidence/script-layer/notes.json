@@ -1,0 +1,113 @@
+{
+  "feature": "script-layer",
+  "scenario": null,
+  "captured_at": "2026-12-12T23:10:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can one expression language drive alerts, the strategy tester and the screener without a second grammar or a second indicator engine?",
+    "Does the browser copy of the evaluator actually agree with Python, on values and not just on true/false?",
+    "Can a user type a rule, see a syntax error immediately, and still be told exactly what the server rejected?",
+    "Does screening a list of symbols fail per row rather than as one 5xx, and does it stay inside a bounded latency budget?"
+  ],
+  "findings": [
+    {
+      "claim": "All three consumers now go through app/services/expr.py: alerts validate/scan with it, /backtest calls evaluate_series per rule, and /screen calls evaluate_condition per symbol. No consumer has its own parser; the screener route imports the same expression_lookback and completed_bars as alerts, so the forming bar is excluded identically.",
+      "type": "derived",
+      "evidence": "app/api/routes_alerts.py, app/api/routes_backtest.py, app/api/routes_screen.py imports; scripts/test-expr-wiring.mjs 'all three consumers use the same grammar'",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The browser evaluator (app/web/js/expr.js) matches Python bar for bar on a deterministic 80-bar series: identical true/false/null for 35 boolean rules, and numeric agreement to 1e-9 relative for 26 numeric expressions (close, sma, ema, rsi, atr, highest, lowest, abs, min, max, division by zero, constants). Validation agrees on 27 well-formed and malformed rules.",
+      "type": "observed",
+      "evidence": "scripts/test-expr-parity.mjs (8 tests); node --test output",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "A boolean-only parity harness is not enough. Injecting a (period + 0.0001) denominator bug into the JS RMA/ATR path passed every boolean comparison, because the drift never crossed a threshold on the test series. The numeric layer caught it immediately. That gap existed in the first version of the harness and was fixed by adding evaluateRaw() and comparing raw series values.",
+      "type": "observed",
+      "evidence": "negative control: bug injected in app/web/js/expr.js rma(); boolean test 7/7 pass with bug present, numeric test fails; pointer restored",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "/screen is deliberately bounded and failure-isolated. It caps at 50 symbols per request (UI sends 25), dedupes and upper-cases input, evaluates at concurrency 4, keeps request order, and turns a provider failure into a row with error='upstream_unavailable' and match=null instead of a 500. The forming bar is dropped before evaluation.",
+      "type": "derived",
+      "evidence": "app/api/routes_screen.py; tests/test_screen.py 7 tests (validation-before-work, cap, dedupe/order, match semantics, forming bar, provider isolation, flat symbol)",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Screening latency is dominated by cold provider fetches, not evaluation: warm requests were 0.28-0.30 s, while 8 symbols cold took 5.46 s. A cold 25-symbol screen could reach roughly 15-18 s, so api.screen() and api.backtest() were given a 60 s timeout instead of the 20 s default used by quote calls.",
+      "type": "observed",
+      "evidence": "live POST /screen on 127.0.0.1:8000: warm 0.30 s / 0.28 s; 8 symbols 5.46 s, matching 7 of 8; client timeout change in app/web/js/api.js",
+      "confidence": "high",
+      "unknown_next": "Latency was measured against the local cache after warming; a genuinely cold 25-symbol run was not timed end to end, only extrapolated from per-symbol fetches."
+    },
+    {
+      "claim": "A live match result that looked wrong was actually correct: AAPL returned match=false for close > sma(close, 50) at 338.65. Fetching the raw /history series and recomputing the mean of the last 50 closes gave 345.82, so the evaluator was right and the stock had pulled back below its 50-day mean. Both /alerts/preview and /screen agreed.",
+      "type": "observed",
+      "evidence": "POST /screen and /alerts/preview for AAPL; independent SMA(50)=345.82 from /history closes; docs/evidence/script-layer/screener-rule.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The syntax sheet does not fit in a popover. The help content was 707 px tall inside a 540 px scroll box and clipped its last example row. It was moved to a scrollable modal; at 1600x1000 the body fits exactly (scrollHeight 523 = clientHeight 523) and at 500x757 the modal is 453x656 with no document overflow.",
+      "type": "observed",
+      "evidence": "pre-change probe: pop 433x546, content 707/540; post-change probe: modal 607 px, content 523/523; docs/evidence/script-layer/help-modal.png, help-modal-mobile.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Local validation is advisory only and says so. The rule field stays neutral when empty, flags a syntax error with aria-invalid and a red note, and blocks submit before a round trip; the server's message is still what the preview/status line reports, and the help footer states that the server re-validates and is the only judge.",
+      "type": "observed",
+      "evidence": "headless probes: alerts invalid -> valid + help pick; backtest Entry:/Exit: block; screener invalid toast then apply; scripts/test-expr-wiring.mjs rule-field tests",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The screener rule composes with the column filters instead of replacing them. visible() filters the sorted list first, the rule narrows that result, and the meta line reports both counts ('1 match · rule 1/1'). Clearing the rule restores the filter-only list without a refetch.",
+      "type": "observed",
+      "evidence": "headless probe: query AAPL -> apply close < sma(close, 50) -> 1 match · rule 1/1 -> Clear -> 1 match, clear hidden; app/web/js/pages.js visible()",
+      "confidence": "high",
+      "unknown_next": null
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/web/js/expr.js",
+      "app/web/js/expr-ui.js",
+      "app/api/routes_screen.py",
+      "app/main.py",
+      "app/web/js/pages.js",
+      "app/web/js/backtest.js",
+      "app/web/js/api.js",
+      "app/web/css/app.css",
+      "scripts/test-expr-parity.mjs",
+      "scripts/test-expr-wiring.mjs",
+      "tests/test_screen.py"
+    ],
+    "decisions": [
+      "Keep Python authoritative and port the evaluator to JS line for line rather than shipping one engine compiled to both targets. The page needs instant feedback, and a parity test on raw values is cheaper to maintain than a WASM build.",
+      "Compare numbers, not only booleans, in the parity harness. evaluateRaw() exists specifically so a threshold comparison cannot hide numeric drift.",
+      "Bound /screen at 50 symbols with concurrency 4. Screening thousands of symbols is a data problem, not an expression problem; one HTTP request must not queue thousands of provider calls.",
+      "Return row-level errors for provider failures so a partial screen is still useful, and keep request order so the UI can zip results back onto its rows.",
+      "Share one rule-field component and one help panel across all three consumers, so a grammar change or a new example cannot land in only one place.",
+      "Present the reference sheet as a scrollable modal, not a popover, because it is documentation rather than a transient menu.",
+      "Give /screen and /backtest a 60 s client timeout; both may fetch cold history, unlike quote calls."
+    ],
+    "deviations": [
+      "The screener rule box runs on daily completed bars only; intraday rules are not offered from this page even though the endpoint accepts a timeframe.",
+      "Screening is bounded to the first 25 rows of the current sort, not the whole exchange. A true exchange-wide screen would need server-side batching and a job model.",
+      "The JS evaluator is a second implementation kept in sync by a test, not a single shared artifact; a divergence is caught only for the expressions and bar sets the harness covers.",
+      "Saved screens, a column chooser and a filter DSL are not part of this phase; the rule box is the expression half only.",
+      "The parity fixture is one seeded random walk plus flat/rising/falling series; adversarial numeric cases (huge values, denormals) are not covered.",
+      "REA and the tradeview MCP server were disconnected; findings are repo-local plus live probes."
+    ]
+  },
+  "verification": {
+    "method": "pytest full suite 464 passed / 1 skipped / 1 deselected, including tests/test_screen.py (7) and the expression suite; nine node --test suites totalling 90 assertions, including test-expr-parity.mjs (8) and test-expr-wiring.mjs (6); a negative control that injects an RMA drift and must fail the numeric test; live POST /screen warm, cold, invalid and missing-symbol cases; headless probes for alerts, backtest and screener rule states plus help at 1600x1000 and 500x757, all with errors: [].",
+    "result": "pass"
+  }
+}

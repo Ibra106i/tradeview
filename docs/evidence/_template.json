@@ -1,0 +1,27 @@
+{
+  "feature": "<slug>",
+  "scenario": "docs/evidence/scenarios/<slug>.json",
+  "captured_at": null,
+  "evidence_id": null,
+  "questions": [
+    "What does this interaction actually send, and to which origin?"
+  ],
+  "findings": [
+    {
+      "claim": "One statement you can defend from the capture.",
+      "type": "observed | derived | inferred",
+      "evidence": "evidence_id or a path inside the capture",
+      "confidence": "high | medium | low",
+      "unknown_next": "What a follow-up scenario must settle, or null."
+    }
+  ],
+  "implementation": {
+    "target_files": [],
+    "decisions": [],
+    "deviations": []
+  },
+  "verification": {
+    "method": "What proves the implementation matches the finding.",
+    "result": null
+  }
+}

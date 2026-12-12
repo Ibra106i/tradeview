@@ -11,3 +11,6 @@ __pycache__/
 *.sqlite3
 
 /target/
+
+# Generated REA scenario inputs (absolute browser paths, machine-specific)
+docs/evidence/**/.scenario.rea.json

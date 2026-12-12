@@ -1,0 +1,58 @@
+{
+  "feature": "smoke-harness",
+  "scenario": "docs/evidence/scenarios/smoke-harness.json",
+  "captured_at": "2026-12-12T11:26:00Z",
+  "evidence_id": "ev_e1d4da2e1546522e03efe27888073acd86136e8b4d2d80e8fbbb042defa054b0",
+  "questions": [
+    "Does a scenario file produce complete, readable evidence with no extra dependencies?",
+    "How long does a bounded capture take on a page that settles?"
+  ],
+  "findings": [
+    {
+      "claim": "The harness wraps `rea capture-browser-scenario` end to end: scenario validation, REA input mapping, evidence bundle, run record, and a seeded notes file, with no Playwright dependency in the repo.",
+      "type": "observed",
+      "evidence": "docs/evidence/smoke-harness/evidence.json + run.json (exit 0, 1833 ms)",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "REA requires at least one action and reports a passive load as invalid otherwise, so the wrapper substitutes a single `wait_for(body)` step.",
+      "type": "observed",
+      "evidence": "provider error: actions out_of_range minimum 1 (invalid_request)",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "REA reports failures as a JSON envelope on stdout with exit 1, not on stderr, so exit code alone is not enough to explain a failure.",
+      "type": "observed",
+      "evidence": "chart-default run.json: exit_code 1, stderr_tail empty, error envelope on stdout",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "`capture_browser_scenario` has a fixed 20 s provider deadline that client options do not raise; TradingView's chart page (live SSE + continuous bundle loads) always exceeds it.",
+      "type": "observed",
+      "evidence": "chart-default and chart-shell both 21.4 s with provider_timeout; event budget reduced to 0 events / 5 transactions with no change",
+      "confidence": "high",
+      "unknown_next": "Whether any supported setting raises the provider deadline; none is exposed in the settings enum (browser.*, capture.* only carry byte budgets)."
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "scripts/tv-capture/capture.mjs",
+      "scripts/tv-capture/README.md",
+      "docs/evidence/_template.json"
+    ],
+    "decisions": [
+      "Evidence is immutable per slug; re-runs skip unless TV_FORCE=1, so a capture that informed a decision cannot silently change.",
+      "The wrapper stores summaries and hashes, never raw third-party bundles."
+    ],
+    "deviations": [
+      "TradingView traffic is traced with static bundle analysis instead of a live capture, because the page cannot settle inside the fixed deadline."
+    ]
+  },
+  "verification": {
+    "method": "Ran the harness against a page that settles; exit 0 within 2 s and a complete evidence bundle with a stable evidence_id.",
+    "result": "pass"
+  }
+}

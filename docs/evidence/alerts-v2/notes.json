@@ -1,0 +1,129 @@
+{
+  "feature": "alerts-v2",
+  "scenario": null,
+  "captured_at": "2026-12-12T17:40:00Z",
+  "evidence_id": null,
+  "questions": [
+    "Can an indicator condition be judged without a browser tab, without eval(), and without a second indicator implementation?",
+    "Can a level drawn on the chart become an alert without a second hit-testing path for pan and replay?",
+    "What stops one expression alert from firing on every poll or every still-true bar?"
+  ],
+  "findings": [
+    {
+      "claim": "Expression alerts are judged by a hand-written tokenizer, recursive-descent parser and vector evaluator in app/services/expr.py. There is no eval(), and the grammar is bounded (400 chars, depth 24, periods 1-1000), so a stored expression can only read the OHLCV bars passed to it.",
+      "type": "derived",
+      "evidence": "app/services/expr.py; tests/test_expr.py reject cases for syntax, unknown names, arity, boolean/number mixing, length and depth",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The evaluator matches the browser indicator reference: RSI is 100 on an unbroken rise and 0 on an unbroken fall, and SMA/EMA values equal scripts/indicator_reference.py to 1e-12.",
+      "type": "derived",
+      "evidence": "tests/test_expr.py test_sma_and_ema_match_the_independent_reference, test_rsi_is_100_when_every_bar_rises_and_0_when_every_bar_falls",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Firing is an edge, not a level: `fires` is true only when the condition is true on the last bar and not true on the bar before. `close > sma(close, 20)` therefore fires once when price crosses up instead of on every bar above the average.",
+      "type": "derived",
+      "evidence": "app/services/expr.py evaluate_condition; tests/test_expr.py test_level_comparison_is_edge_triggered, test_cross_above_needs_the_threshold_between_the_two_bars",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Two dedupe guards exist in AlertService: `last_bar_at` skips a bar that was already judged, and `cooldown_seconds` suppresses a fresh edge while the cooldown is running. History reads are also throttled per symbol/timeframe (`alert_expr_recheck_seconds`, 60 s) so a 15 s poll does not read parquet every pass.",
+      "type": "derived",
+      "evidence": "app/services/alerts.py _evaluate_expressions/_throttled/_cooldown_remaining; tests/test_alerts.py new-bar, cooldown, forming-bar cases",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The forming bar is never judged. Intraday series drop bars whose ts + duration is still in the future; daily series drop the current UTC date, so a delayed feed cannot fire on a session that is still trading.",
+      "type": "derived",
+      "evidence": "app/services/alerts.py completed_bars; tests/test_alerts.py test_expression_alert_ignores_the_forming_bar",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The alert table is migrated in place. A database created before Phase 6 gains kind/expression/cooldown_seconds/last_fired_at/last_bar_at through ALTER TABLE, and old rows read back as kind='price' with cooldown 0.",
+      "type": "observed",
+      "evidence": "tests/test_alerts.py test_old_alert_table_is_migrated_in_place (creates the old DDL, opens it, creates an indicator alert afterwards)",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "POST /alerts/preview evaluates without saving. Against live delayed AAPL daily history it returned valid=true, fires=false, value=40.649, close=338.65, bars=289, bar_at=2026-12-11T05:00:00+00:00 for rsi(close, 14) < 30.",
+      "type": "observed",
+      "evidence": "curl POST /alerts/preview on 127.0.0.1:8000",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The manager UI drives that preview from a preset or a typed expression and shows the same numbers before creating. Live probe picked RSI(14) below 30 and read 'False now · value 40.65 · 289 closed bars · last 12/11/2026, 10:00:00 AM', then created {kind: indicator, expression: 'rsi(close, 14) < 30', price: null, active: true}.",
+      "type": "observed",
+      "evidence": "boot probe + docs/evidence/alerts-v2/alerts-manager.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Clicking a drawn horizontal line's price label opens an 'Alert at 338.65' modal, and creating it stores kind='drawing', price=338.65, condition='greater'. The label box is registered during draw and hit-tested before pan starts, so an ordinary cursor click on the line does not also pan.",
+      "type": "observed",
+      "evidence": "boot probe: modalTitle='Alert at 338.65', created=[{kind:'drawing', price:338.6499938964844, condition:'greater'}]; docs/evidence/alerts-v2/drawing-modal.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "The drawing alert completes the loop through the background evaluator: a drawing alert at 330 on AAPL fired at 338.65, wrote an alert_events row with kind='drawing' and delivered=false, and auto-deactivated because it is a one-shot level.",
+      "type": "observed",
+      "evidence": "GET /alerts/log -> {symbol:'AAPL', kind:'drawing', threshold:330.0, price:338.6499938964844, delivered:false}; docs/evidence/alerts-v2/drawing-fired.png",
+      "confidence": "high",
+      "unknown_next": null
+    },
+    {
+      "claim": "Headless virtual time can starve requestAnimationFrame, so a probe that reads chart._labelBoxes after setDrawings may see an empty list. The probe now calls chart._draw() once; the app itself is unaffected and still paints from its rAF loop.",
+      "type": "observed",
+      "evidence": "probe error `Cannot read properties of undefined (reading 'x')` before the explicit draw, then a successful click",
+      "confidence": "medium",
+      "unknown_next": "Not reproduced in a visible browser; it may be specific to --virtual-time-budget."
+    }
+  ],
+  "implementation": {
+    "target_files": [
+      "app/services/expr.py",
+      "app/services/alerts.py",
+      "app/storage/alerts.py",
+      "app/api/routes_alerts.py",
+      "app/config.py",
+      "app/main.py",
+      "app/web/js/alerts.js",
+      "app/web/js/pages.js",
+      "app/web/js/app.js",
+      "app/web/js/chart.js",
+      "app/web/js/store.js",
+      "app/web/js/api.js",
+      "scripts/test-alert-expr.mjs",
+      "tests/test_expr.py",
+      "tests/test_alerts.py"
+    ],
+    "decisions": [
+      "One evaluator, in Python. The browser only stores and previews expressions, so an alert keeps working with the tab closed and there is no second implementation to keep in sync.",
+      "No eval(): a small grammar (8 series, 11 functions, 4 arithmetic and 6 comparison operators, and/or/not) is enough for indicator conditions and stays auditable.",
+      "Conditions are evaluated as boolean series over the whole lookback, then reduced to the false->true edge of the last closed bar. That gives crossing semantics for free, including cross_above/cross_below.",
+      "`last_bar_at` advances even when the condition is false, because the bar was judged; otherwise a stale bar would be re-judged every pass.",
+      "Indicator/expression alerts default to auto_deactivate=false; price and drawing levels stay one-shot.",
+      "Drawing alerts reuse the price path (kind only changes the label and the manager row), so there is one crossing implementation and one event shape.",
+      "Hit-testing is deliberately narrow: the label box registered while drawing, then hlines within 5 px. Trend/rect/fib keep their existing interaction."
+    ],
+    "deviations": [
+      "REA and the tradeview MCP server were disconnected for this phase; findings are repo-local plus live probes, not recovered from a shipped bundle.",
+      "Indicator alerts read the cached, delayed history feed (yfinance), not an exchange feed, and never judge the forming bar, so they can fire up to one bar late.",
+      "Delivery is in-app only: events are stored with delivered=false and the browser shows a toast while open. No email, push or webhook.",
+      "The UI offers presets plus a free-text expression; there is no visual condition builder and no multi-timeframe condition.",
+      "Only horizontal-line labels are clickable for alerts; trend lines, rectangles and Fibonacci levels are not yet alert sources."
+    ]
+  },
+  "verification": {
+    "method": "pytest tests/test_expr.py (31) + tests/test_alerts.py (38) + full suite 441 passed / 1 skipped; node --test scripts/test-alert-expr.mjs (7) including a subprocess check that the Python parser accepts every preset; HTTP /alerts/preview; three boot probes (indicator create, drawing click, fired row) with screenshots.",
+    "result": "pass"
+  }
+}
