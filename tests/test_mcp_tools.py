@@ -171,12 +171,33 @@ async def test_search_symbols_filters_and_validates(api):
 async def test_list_markets_includes_session_state(api):
     fake, server = api
     data = ok(await server.call_tool("list_markets", {}))
-    assert data["count"] == 2
-    assert [row["market"] for row in data["markets"]] == ["US", "DE"]
-    assert data["markets"][0]["session"] == "Open"
-    assert data["markets"][0]["is_open"] is True
-    assert data["markets"][0]["listings"] == 7_373
-    assert len(fake.calls_to("/market/status")) == 2
+    # Every venue the resolver accepts is reported, built directory or not.
+    assert data["count"] == 6
+    assert [row["market"] for row in data["markets"]] == ["US", "DE", "L", "HK", "KA", "TW"]
+    us = data["markets"][0]
+    assert us["session"] == "Open"
+    assert us["is_open"] is True
+    assert us["listings"] == 7_373
+    assert us["directory_built"] is True
+    # No directory rows for L/HK/KA/TW: honest null, not a fabricated zero.
+    assert [row["listings"] for row in data["markets"][2:]] == [None] * 4
+    assert [row["directory_built"] for row in data["markets"][2:]] == [False] * 4
+    assert "null for a venue with no built directory" in data["note"]
+    assert len(fake.calls_to("/market/status")) == 6
+
+
+async def test_list_markets_takes_the_venue_name_from_the_market_clock(api):
+    fake, server = api
+    # The live clock reports market_label; a venue with no directory row must
+    # still come back named rather than as a bare code.
+    fake.add("GET", "/market/status", {
+        "status": "closed", "label": "Market closed", "is_open": False,
+        "market": "HK", "market_label": "Hong Kong (HKEX)",
+        "currency": "HKD", "timezone": "Asia/Hong_Kong",
+    })
+    data = ok(await server.call_tool("list_markets", {}))
+    assert data["markets"][3]["label"] == "Hong Kong (HKEX)"
+    assert data["markets"][3]["timezone"] == "Asia/Hong_Kong"
 
 
 async def test_run_screener_symbolset_uses_quotes_and_tv_symbols(api):

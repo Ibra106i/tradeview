@@ -56,6 +56,11 @@ SUFFIX_MARKET = {
     ".TW": "TW",
 }
 
+# Every venue the resolver accepts, in presentation order. Same set as
+# ``MARKET_ALIASES`` values; kept explicit because ``list_markets`` reports a
+# venue that has no built directory row too.
+VENUES: tuple[str, ...] = ("US", "DE", "L", "HK", "KA", "TW")
+
 MARKET_ALIASES = {
     "AMERICA": "US",
     "USA": "US",

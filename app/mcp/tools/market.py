@@ -15,7 +15,7 @@ from app.mcp.format import (
 )
 from app.mcp.registry import ToolRegistry
 from app.mcp.schemas import Outcome, ToolFailure
-from app.mcp.symbols import SymbolNotFound, tv_symbol
+from app.mcp.symbols import VENUES, SymbolNotFound, tv_symbol
 
 INTERVALS = ("1m", "5m", "15m", "30m", "1h", "4h", "1D", "1W", "M")
 _TF = {
@@ -272,23 +272,29 @@ async def search_symbols(query: str, type_filter: str | None = None) -> Outcome:
 
 
 async def list_markets() -> Outcome:
-    """Describe every venue this terminal serves, with its current session state."""
+    """Describe every venue the resolver accepts, with its current session state."""
     ctx = REGISTRY.context
     payload = await ctx.client.get("/symbols/markets")
-    markets = payload.get("markets") or []
+    built = {
+        str(item.get("market") or "").upper(): item for item in payload.get("markets") or []
+    }
     rows: list[dict[str, Any]] = []
-    for item in markets:
-        code = item.get("market")
+    for code in VENUES:
+        item = built.get(code) or {}
         status: dict[str, Any] = {}
         try:
             status = await ctx.client.get("/market/status", market=code)
         except Exception:
             status = {}
+        listings = item.get("count")
         rows.append(
             {
                 "market": code,
-                "label": sanitize_text(item.get("label") or code, 80),
-                "listings": item.get("count"),
+                "label": sanitize_text(
+                    item.get("label") or status.get("market_label") or code, 80
+                ),
+                "listings": listings,
+                "directory_built": bool(item),
                 "generated_at": item.get("generated_at"),
                 "currency": status.get("currency"),
                 "timezone": status.get("timezone"),
@@ -298,7 +304,15 @@ async def list_markets() -> Outcome:
                 "close": status.get("close"),
             }
         )
-    structured = {"count": len(rows), "markets": rows}
+    structured = {
+        "count": len(rows),
+        "markets": rows,
+        "note": (
+            "listings is null for a venue with no built directory: symbols still "
+            "resolve by suffix (.HK, .KA, .TW) and quotes work, but screening over "
+            "that venue needs a directory build."
+        ),
+    }
     lines = [header("Markets", "Supported venues and their current session")]
     if rows:
         lines.append(
