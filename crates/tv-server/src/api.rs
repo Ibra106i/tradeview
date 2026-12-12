@@ -74,6 +74,16 @@ pub fn router(state: AppState) -> Router {
         .route("/paper/fills", get(paper_not_ported))
         .route("/paper/performance", get(paper_not_ported))
         .route("/paper/mark", post(paper_not_ported))
+        .route(
+            "/alerts",
+            get(alerts_not_ported)
+                .post(alerts_not_ported)
+                .delete(alerts_not_ported),
+        )
+        .route("/alerts/{id}", patch(alerts_not_ported))
+        .route("/alerts/stop", post(alerts_not_ported))
+        .route("/alerts/restart", post(alerts_not_ported))
+        .route("/alerts/log", get(alerts_not_ported))
         .route("/", get(index))
         .route("/favicon.svg", get(favicon))
         .nest_service("/static", ServeDir::new(web_dir))
@@ -510,6 +520,18 @@ async fn paper_not_ported() -> ApiError {
         "paper_not_ported",
         "Paper trading is implemented on the Python server; the Rust port is \
          phase 4 of docs/paper-trading-plan.md",
+    )
+}
+
+/// Alerts are evaluated by the Python server's background loop, against the
+/// shared sqlite store. The Rust port has no such loop yet, so it says so.
+async fn alerts_not_ported() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        Envelope::Detail,
+        "alerts_not_ported",
+        "Server-side alerts are implemented on the Python server; the Rust port \
+         has no alert evaluator yet",
     )
 }
 

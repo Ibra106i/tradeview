@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     quote_cache_seconds: float = 10.0
     quote_stale_seconds: float = 900.0
 
+    # Server-side alert evaluator. Zero active alerts means no upstream calls.
+    alert_poll_seconds: float = 15.0
+
     @field_validator("data_dir")
     @classmethod
     def _resolve_data_dir(cls, value: Path) -> Path:

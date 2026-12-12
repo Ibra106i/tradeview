@@ -6,8 +6,9 @@ exactly one provider chain / storage layout.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import (
+    routes_alerts,
     routes_health,
     routes_history,
     routes_market,
@@ -31,12 +33,14 @@ from app.providers.alpaca_provider import AlpacaProvider
 from app.providers.base import AllProvidersFailed, ProviderError
 from app.providers.registry import ProviderRegistry, persist_health_factory
 from app.providers.yfinance_provider import YFinanceProvider
+from app.services.alerts import AlertService, alert_loop
 from app.services.directory import Directory
 from app.services.history import HistoryService
 from app.services.market_meta import MarketMetaService
 from app.services.paper import PaperService
 from app.services.quotes import QuoteService
 from app.services.universe import Universe
+from app.storage.alerts import AlertStore
 from app.storage.candles import CandleStore, CorporateActionStore
 from app.storage.paper import PaperStore
 from app.storage.state_db import StateDB
@@ -69,6 +73,8 @@ class Runtime:
     history: HistoryService
     quotes: QuoteService
     paper: PaperService
+    alert_store: AlertStore
+    alerts: AlertService
     meta: MarketMetaService
     universe: Universe
     directory: Directory
@@ -83,6 +89,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
     action_store = CorporateActionStore(settings.data_dir)
     db = StateDB(settings.data_dir / "state.db")
     paper_store = PaperStore(settings.data_dir / "state.db")
+    alert_store = AlertStore(settings.data_dir / "state.db")
 
     providers = {
         "yfinance": YFinanceProvider(),
@@ -112,6 +119,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         stale_seconds=settings.quote_stale_seconds,
     )
     paper = PaperService(paper_store, quotes)
+    alerts = AlertService(alert_store, quotes)
     meta = MarketMetaService(universe, directory=directory)
 
     for name, provider in providers.items():
@@ -127,6 +135,8 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         history=history,
         quotes=quotes,
         paper=paper,
+        alert_store=alert_store,
+        alerts=alerts,
         meta=meta,
         universe=universe,
         directory=directory,
@@ -144,9 +154,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime.settings.data_dir,
             runtime.settings.chains(),
         )
+        alert_task = asyncio.create_task(
+            alert_loop(runtime.alerts, runtime.settings.alert_poll_seconds),
+            name="alert-evaluator",
+        )
         try:
             yield
         finally:
+            alert_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await alert_task
             await runtime.aclose()
 
     app = FastAPI(
@@ -169,6 +186,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.history_service = runtime.history
     app.state.quote_service = runtime.quotes
     app.state.paper_service = runtime.paper
+    app.state.alert_store = runtime.alert_store
+    app.state.alert_service = runtime.alerts
     app.state.market_meta = runtime.meta
     app.state.universe = runtime.universe
     app.state.directory = runtime.directory
@@ -181,6 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_news.router)
     app.include_router(routes_watchlist.router)
     app.include_router(routes_paper.router)
+    app.include_router(routes_alerts.router)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

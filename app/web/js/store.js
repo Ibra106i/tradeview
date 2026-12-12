@@ -1,6 +1,7 @@
 /* App state: a tiny observable store persisted to localStorage. */
 
 import { storage, saveStorage } from './util.js';
+import { api } from './api.js';
 
 const PERSIST_KEYS = ['symbol', 'tf', 'chartType', 'indicators', 'adjust', 'log', 'settings', 'compare'];
 
@@ -37,7 +38,7 @@ export const state = {
   view: 'chart',
   watchlists: [],
   activeListId: null,
-  alerts: storage('alerts', []),
+  alerts: [],
   quote: null,
   profile: null,
   status: null,
@@ -63,11 +64,6 @@ export function persist() {
   for (const key of PERSIST_KEYS) snapshot[key] = state[key];
   snapshot.name = state.name;
   saveStorage('state', snapshot);
-  saveStorage('alerts', state.alerts);
-}
-
-export function persistAlerts() {
-  saveStorage('alerts', state.alerts);
 }
 
 /* ---------------------------------------------------------------- drawings */
@@ -92,27 +88,78 @@ export function clearAllDrawings() {
 }
 
 /* ------------------------------------------------------------------ alerts */
-export function addAlert(alert) {
-  const row = {
-    id: `al_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    createdAt: new Date().toISOString(),
-    triggeredAt: null,
-    active: true,
-    ...alert,
+/* Server-side alerts. The browser only renders them; evaluation and delivery
+   happen in the FastAPI process, so alerts survive a closed tab. */
+
+export function mapAlert(row) {
+  const below = row.condition === 'less' || row.condition === 'cross_down';
+  return {
+    id: row.id,
+    symbol: row.symbol,
+    target: row.price,
+    condition: below ? 'below' : 'above',
+    serverCondition: row.condition,
+    note: row.name || row.message || '',
+    triggeredAt: row.fired_at,
+    triggerPrice: row.last_price,
+    active: !!row.active,
+    autoDeactivate: !!row.auto_deactivate,
+    expiresAt: row.expires_at,
   };
-  state.alerts = [row, ...state.alerts];
-  persistAlerts();
-  return row;
 }
 
-export function removeAlert(id) {
-  state.alerts = state.alerts.filter((a) => a.id !== id);
-  persistAlerts();
+export async function loadAlerts(params = {}) {
+  const res = await api.alerts(params);
+  state.alerts = (res.alerts || []).map(mapAlert);
+  return state.alerts;
 }
 
-export function markAlert(id, patch) {
-  state.alerts = state.alerts.map((a) => (a.id === id ? { ...a, ...patch } : a));
-  persistAlerts();
+export async function addAlert(alert) {
+  const condition = alert.condition === 'below' ? 'less' : 'greater';
+  const body = {
+    symbol: alert.symbol,
+    price: Number(alert.target),
+    condition,
+    name: alert.note || undefined,
+    expiration: alert.expiration || undefined,
+  };
+  const created = await api.createAlert(body);
+  await loadAlerts();
+  return mapAlert(created);
+}
+
+export async function removeAlert(id) {
+  await api.deleteAlerts([Number(id)]);
+  await loadAlerts();
+}
+
+export async function clearAlerts() {
+  const ids = state.alerts.map((a) => Number(a.id)).filter((id) => Number.isFinite(id));
+  if (ids.length) await api.deleteAlerts(ids);
+  await loadAlerts();
+}
+
+export async function migrateLocalAlerts() {
+  if (storage('alertsMigrated', false)) return 0;
+  const legacy = storage('alerts', []);
+  let moved = 0;
+  if (Array.isArray(legacy)) {
+    for (const alert of legacy) {
+      if (!alert || alert.triggeredAt || !alert.symbol || !alert.target) continue;
+      try {
+        await api.createAlert({
+          symbol: alert.symbol,
+          price: Number(alert.target),
+          condition: alert.condition === 'below' ? 'less' : 'greater',
+          name: alert.note || undefined,
+        });
+        moved += 1;
+      } catch { /* keep migrating the rest */ }
+    }
+  }
+  saveStorage('alerts', []);
+  saveStorage('alertsMigrated', true);
+  return moved;
 }
 
 export function alertsFor(symbol) {

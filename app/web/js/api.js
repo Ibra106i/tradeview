@@ -105,6 +105,26 @@ export const api = {
     return request(`/watchlists/${id}/items/${encodeURIComponent(symbol)}`, { method: 'DELETE' });
   },
 
+  // server-side price alerts (evaluated by the FastAPI process, in-app delivery)
+  alerts({ symbol, active } = {}) {
+    return request('/alerts', { params: { symbol, active } });
+  },
+  createAlert(body) {
+    return request('/alerts', { method: 'POST', body });
+  },
+  deleteAlerts(alertIds) {
+    return request('/alerts', { method: 'DELETE', body: { alert_ids: alertIds } });
+  },
+  stopAlerts(alertIds) {
+    return request('/alerts/stop', { method: 'POST', body: { alert_ids: alertIds } });
+  },
+  restartAlerts(alertIds) {
+    return request('/alerts/restart', { method: 'POST', body: { alert_ids: alertIds } });
+  },
+  alertsLog(days = 7) {
+    return request('/alerts/log', { params: { days } });
+  },
+
   // paper trading (simulation over delayed quotes; no real orders)
   paperAccount() {
     return request('/paper/account');

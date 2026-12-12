@@ -409,7 +409,7 @@ export async function renderAlerts(el, ctx) {
     <div class="page-head">
       <div>
         <div class="page-title">Price <span>alerts</span></div>
-        <div class="page-sub">Checked while Tradeview is open · stored in this browser</div>
+        <div class="page-sub">Checked by the Tradeview server · in-app delivery · survives a closed tab</div>
       </div>
     </div>
     <div class="alerts-page-grid">
@@ -433,7 +433,7 @@ export async function renderAlerts(el, ctx) {
               <input class="field" id="alNote" maxlength="80" placeholder="e.g. breakout retest">
             </label>
             <button class="btn btn-gold" type="submit">${icon('bell')} Create alert</button>
-            <div class="form-note">Alerts are evaluated against the latest delayed quote about every ${ctx.state.settings.refreshSeconds}s while a Tradeview tab is open. They do not run while the tab is closed.</div>
+            <div class="form-note">Alerts are evaluated by the server against delayed quotes, so they keep running with the tab closed. Delivery is in-app only: no email, push or webhook.</div>
           </form>
         </div>
       </div>
@@ -462,22 +462,22 @@ export async function renderAlerts(el, ctx) {
         <button class="alert-del" data-del="${esc(a.id)}" aria-label="Delete alert">${icon('trash')}</button>
       </div>`;
     }).join('');
-    list.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
-      ctx.removeAlert(b.dataset.del);
+    list.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+      await ctx.removeAlert(b.dataset.del);
       paint();
     }));
   };
 
-  $('#alForm').addEventListener('submit', (e) => {
+  $('#alForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const symbol = $('#alSymbol').value.trim().toUpperCase();
     const target = Number($('#alTarget').value);
     if (!/^[A-Z0-9.\-^]{1,12}$/.test(symbol)) { toast({ title: 'Invalid symbol', type: 'error' }); return; }
     if (!target || target <= 0) { toast({ title: 'Enter a target price', type: 'error' }); return; }
-    ctx.addAlert({ symbol, condition: $('#alCond').value, target, note: $('#alNote').value.trim() });
+    const created = await ctx.addAlert({ symbol, condition: $('#alCond').value, target, note: $('#alNote').value.trim() });
+    if (!created) return;
     toast({ title: 'Alert created', message: `${symbol} ${$('#alCond').value} ${fmtQuote(target, ctx.quotes?.get(symbol)?.currency)}`, type: 'success' });
     paint();
-    ctx.evaluateAlerts();
   });
   paint();
 }
@@ -550,7 +550,7 @@ export function renderSettings(el, ctx) {
             <button class="btn btn-sm btn-danger" id="setClearDrawings">${icon('trash')} Clear</button>
           </div>
           <div class="setting-row">
-            <div><div class="setting-label">Price alerts</div><div class="setting-hint">${ctx.state.alerts.length} alert${ctx.state.alerts.length === 1 ? '' : 's'} saved in this browser.</div></div>
+            <div><div class="setting-label">Price alerts</div><div class="setting-hint">${ctx.state.alerts.length} alert${ctx.state.alerts.length === 1 ? '' : 's'} stored on this server.</div></div>
             <button class="btn btn-sm btn-danger" id="setClearAlerts">${icon('trash')} Clear</button>
           </div>
           <div class="setting-row">
@@ -599,8 +599,8 @@ export function renderSettings(el, ctx) {
     toast({ title: 'Drawings cleared', type: 'success' });
   });
   $('#setClearAlerts').addEventListener('click', async () => {
-    if (!await confirmDialog({ title: 'Clear all price alerts?', message: 'Alerts stored in this browser will be deleted.', confirmLabel: 'Clear alerts', danger: true })) return;
-    ctx.clearAlerts();
+    if (!await confirmDialog({ title: 'Clear all price alerts?', message: 'Alerts stored on this Tradeview server will be deleted.', confirmLabel: 'Clear alerts', danger: true })) return;
+    await ctx.clearAlerts();
     renderSettings(el, ctx);
     toast({ title: 'Alerts cleared', type: 'success' });
   });

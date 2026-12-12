@@ -10,6 +10,7 @@ import { aggregateCandles } from './indicators.js';
 import {
   state, set, persist, getDrawings, saveDrawings, clearAllDrawings,
   addAlert as storeAddAlert, removeAlert as storeRemoveAlert, alertsFor,
+  loadAlerts, migrateLocalAlerts, clearAlerts as storeClearAlerts,
   cacheWatchlists, cachedWatchlists,
 } from './store.js';
 import { Chart } from './chart.js';
@@ -45,6 +46,8 @@ let statusTimer = null;
 let refreshing = false;
 let remoteLists = false;
 let brokerInfo = null;
+let alertsReady = false;
+let alertSeen = new Set();
 
 const isMobile = () => window.matchMedia('(max-width: 860px)').matches;
 const isNarrowPanel = () => window.matchMedia('(max-width: 1024px)').matches;
@@ -68,7 +71,14 @@ function init() {
   renderWatchlist();
   migrateOldState();
   loadUniverse();
-  loadWatchlists().then(() => {
+  loadWatchlists().then(async () => {
+    try {
+      await migrateLocalAlerts();
+      await loadAlerts();
+    } catch { /* alerts are optional; the chart still works */ }
+    alertsReady = true;
+    alertSeen = new Set(state.alerts.map(alertKey));
+    showAlertsBadge();
     openSymbol(state.symbol, { initial: true });
     // Deep links: #paper, #screener, ... survive a reload or a shared URL.
     const deep = location.hash.replace('#', '').toLowerCase();
@@ -169,7 +179,7 @@ function startPolling() {
 }
 
 function activeAlerts() {
-  return state.alerts.filter((a) => !a.triggeredAt);
+  return state.alerts.filter((a) => a.active);
 }
 
 async function refreshQuotes() {
@@ -183,7 +193,7 @@ async function refreshQuotes() {
     await fetchQuotes([...symbols]);
     state.quote = quoteCache.get(state.symbol) || null;
     updateQuoteUI();
-    evaluateAlerts();
+    refreshAlerts().catch(() => {});
     $('#sideDataNote').textContent = 'Free delayed data';
   } catch (err) {
     console.warn('quote refresh failed', err);
@@ -1171,20 +1181,20 @@ function rightAlertsHTML() {
         <div class="alert-cond">${a.triggeredAt ? `Triggered ${timeAgo(a.triggeredAt)} at ${fmtQuote(a.triggerPrice, ccy)}` : esc(a.note || 'Waiting')}</div></div>
         <button class="alert-del" data-del="${esc(a.id)}" aria-label="Delete">${icon('trash')}</button></div>`).join('') : '<div class="empty" style="padding:16px 0">No alerts for this symbol yet.</div>'}
     </div>
-    <div class="form-note" style="margin-top:12px">Alerts run while Tradeview is open and use delayed quotes.</div>`;
+    <div class="form-note" style="margin-top:12px">Alerts run on the Tradeview server; delivery is in-app only and uses delayed quotes.</div>`;
 }
 
 function bindRightAlerts() {
-  $('#rpaForm')?.addEventListener('submit', (e) => {
+  $('#rpaForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const target = Number($('#rpaTarget').value);
     if (!target || target <= 0) { toast({ title: 'Enter a target price', type: 'error' }); return; }
-    createAlert({ symbol: state.symbol, condition: $('#rpaCond').value, target, note: $('#rpaNote').value.trim() });
-    toast({ title: 'Alert created', message: `${state.symbol} ${$('#rpaCond').value} ${fmtQuote(target, quoteFor()?.currency)}`, type: 'success' });
+    const created = await createAlert({ symbol: state.symbol, condition: $('#rpaCond').value, target, note: $('#rpaNote').value.trim() });
+    if (created) toast({ title: 'Alert created', message: `${state.symbol} ${$('#rpaCond').value} ${fmtQuote(target, quoteFor()?.currency)}`, type: 'success' });
     renderRight('alerts');
   });
-  $$('#rpBody [data-del]').forEach((btn) => btn.addEventListener('click', () => {
-    deleteAlert(btn.dataset.del);
+  $$('#rpBody [data-del]').forEach((btn) => btn.addEventListener('click', async () => {
+    await deleteAlert(btn.dataset.del);
     renderRight('alerts');
   }));
 }
@@ -1201,53 +1211,71 @@ function updateRightQuote() {
 }
 
 /* ---------------------------------------------------------------------- alerts */
-function createAlert(data) {
-  storeAddAlert(data);
-  showAlertsBadge();
-  evaluateAlerts();
-  if (state.view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
-  return true;
+const alertKey = (alert) => `${alert.id}:${alert.triggeredAt || ''}`;
+
+async function createAlert(data) {
+  try {
+    const row = await storeAddAlert(data);
+    showAlertsBadge();
+    if (state.view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
+    return row;
+  } catch (err) {
+    toast({ title: 'Alert not created', message: err.message, type: 'error' });
+    return null;
+  }
 }
 
-function deleteAlert(id) {
-  storeRemoveAlert(id);
-  showAlertsBadge();
-  if (state.view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
+async function deleteAlert(id) {
+  try {
+    await storeRemoveAlert(id);
+    showAlertsBadge();
+    if (state.view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
+  } catch (err) {
+    toast({ title: 'Alert not deleted', message: err.message, type: 'error' });
+  }
 }
 
-function clearAlerts() {
-  state.alerts = [];
-  persist();
-  showAlertsBadge();
+async function clearAlerts() {
+  try {
+    await storeClearAlerts();
+    alertSeen = new Set();
+    showAlertsBadge();
+  } catch (err) {
+    toast({ title: 'Alerts not cleared', message: err.message, type: 'error' });
+  }
 }
 
 function showAlertsBadge() {
   const badge = $('#alertBadge');
-  if (badge) badge.hidden = state.alerts.length === 0;
+  const active = activeAlerts().length;
+  if (badge) badge.hidden = active === 0;
 }
 
-function evaluateAlerts() {
-  let fired = 0;
-  for (const alert of activeAlerts()) {
-    const q = quoteCache.get(alert.symbol);
-    if (!q?.price) continue;
-    const hit = alert.condition === 'above' ? q.price >= alert.target : q.price <= alert.target;
-    if (!hit) continue;
-    const now = new Date().toISOString();
-    storeRemoveAlert(alert.id);
-    storeAddAlert({ ...alert, triggeredAt: now, triggerPrice: q.price });
-    toast({
-      title: `${alert.symbol} alert triggered`,
-      message: `${alert.condition === 'above' ? 'Rose above' : 'Fell below'} ${fmtQuote(alert.target, q.currency)} · now ${fmtQuote(q.price, q.currency)}`,
-      type: 'alert',
-      timeout: 9000,
-    });
-    fired += 1;
+async function refreshAlerts({ notify = true } = {}) {
+  const before = alertSeen;
+  try {
+    await loadAlerts();
+  } catch {
+    return;
   }
-  if (fired) {
-    showAlertsBadge();
+  const seen = new Set(state.alerts.map(alertKey));
+  const fired = state.alerts.filter((a) => a.triggeredAt && !before.has(alertKey(a)));
+  alertSeen = seen;
+  const shouldNotify = notify && alertsReady && fired.length > 0;
+  alertsReady = true;
+  if (shouldNotify) {
+    for (const alert of fired) {
+      const q = quoteCache.get(alert.symbol);
+      toast({
+        title: `${alert.symbol} alert triggered`,
+        message: `${alert.condition === 'above' ? 'Rose above' : 'Fell below'} ${fmtQuote(alert.target, q?.currency)} · now ${fmtQuote(alert.triggerPrice, q?.currency)}`,
+        type: 'alert',
+        timeout: 9000,
+      });
+    }
     if (state.view === 'alerts') renderAlerts($('#page-alerts'), pageContext());
   }
+  showAlertsBadge();
 }
 
 /* --------------------------------------------------------------------- palette */
@@ -1464,7 +1492,7 @@ function pageContext() {
     toast,
     addAlert: createAlert,
     removeAlert: deleteAlert,
-    evaluateAlerts,
+    refreshAlerts,
     setSetting,
     toggleAdjust,
     clearDrawings,
