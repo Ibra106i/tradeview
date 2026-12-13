@@ -1,0 +1,44 @@
+# Fly.io config for the Tradeview terminal.
+#
+# One machine, one volume, no autoscaling: SQLite and the alert poller both need
+# a single always-running process. Change `app` to a globally unique name, and
+# `primary_region` to the Fly region closest to you, before the first deploy.
+
+app = "tradeview-terminal"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  # Everything durable lives on the mounted volume.
+  DATA_DIR = "/data"
+  TRADEVIEW_COOKIE_SECURE = "true"
+  TRADEVIEW_MCP_MOUNT = "true"
+
+[mounts]
+  source = "tradeview_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The alert evaluator must keep polling while nobody is looking at the chart.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+# pandas + pyarrow are comfortable here; bump to 1gb if a long history request
+# ever gets killed for memory.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

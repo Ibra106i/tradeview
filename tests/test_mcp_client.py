@@ -302,3 +302,36 @@ def test_token_bucket_refills(monkeypatch):
         return 3
 
     assert asyncio.run(run()) == 3
+
+
+async def test_upstream_token_is_sent_as_a_bearer_header():
+    """A mounted adapter crosses the terminal's own auth gate."""
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["authorization"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"ok": True})
+
+    client = make_client(handler, upstream_token="secret-token")
+    try:
+        await client.get("/quote", symbol="AAPL")
+    finally:
+        await client.aclose()
+
+    assert seen["authorization"] == "Bearer secret-token"
+
+
+async def test_no_authorization_header_without_a_token():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["authorization"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"ok": True})
+
+    client = make_client(handler)
+    try:
+        await client.get("/quote", symbol="AAPL")
+    finally:
+        await client.aclose()
+
+    assert seen["authorization"] is None

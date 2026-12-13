@@ -109,9 +109,13 @@ class TerminalClient:
     ):
         self.config = config or McpConfig.from_env()
         self._bucket = TokenBucket(self.config.rps)
+        headers = {}
+        if self.config.upstream_token:
+            headers["authorization"] = f"Bearer {self.config.upstream_token}"
         self._http = httpx.AsyncClient(
             base_url=self.config.base_url,
             timeout=self.config.timeout_seconds,
+            headers=headers,
             transport=transport,
         )
 

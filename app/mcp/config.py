@@ -61,6 +61,10 @@ class McpConfig:
     rps: float = DEFAULT_RPS
     audit_path: Path = field(default_factory=lambda: Path(DEFAULT_AUDIT_PATH))
     token: str | None = None
+    # Credential the adapter sends to the Terminal API. Needed when the adapter
+    # is mounted inside an authenticated terminal: its HTTP calls cross the same
+    # auth gate as any other client.
+    upstream_token: str | None = None
     transport: str = "stdio"
     host: str = "127.0.0.1"
     port: int = 8765
@@ -82,6 +86,7 @@ class McpConfig:
             rps=max(0.1, _env_float("TRADEVIEW_MCP_RPS", DEFAULT_RPS)),
             audit_path=base,
             token=os.environ.get("TRADEVIEW_MCP_TOKEN") or None,
+            upstream_token=os.environ.get("TRADEVIEW_MCP_UPSTREAM_TOKEN") or None,
             timeout_seconds=max(
                 1.0, _env_float("TRADEVIEW_MCP_TIMEOUT", 20.0)
             ),

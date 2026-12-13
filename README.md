@@ -145,6 +145,24 @@ PORT=8001 WEB_DIR=app/web DATA_DIR=data ./target/release/tradeview &
 .venv/bin/python scripts/parity_report.py     # must print PASS (0 endpoints differ)
 ```
 
+## Deploy
+
+The terminal can be published as one container with a private login. A
+`Dockerfile` and `fly.toml` are in the repo; `python -m scripts.serve` is the
+production entry point and refuses a public bind without `TRADEVIEW_ACCESS_TOKEN`.
+
+```bash
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'   # your access token
+fly launch --no-deploy
+fly volumes create tradeview_data --size 1 --region <region>
+fly secrets set TRADEVIEW_ACCESS_TOKEN=<token>
+fly deploy
+```
+
+Everything — chart, REST API and MCP at `/mcp` — sits behind that one secret.
+Full runbook, including the MCP client config and custom domains, is in
+[`docs/deploy.md`](docs/deploy.md).
+
 ## MCP server
 
 `tradeview-mcp` exposes the terminal to Claude, Codex, Cursor and other MCP

@@ -9,7 +9,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +24,8 @@ class Settings(BaseSettings):
         env_file=str(PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
+        # Let callers (and tests) use the field name as well as the env alias.
+        populate_by_name=True,
     )
 
     data_dir: Path = Field(default=PROJECT_ROOT / "data")
@@ -46,6 +48,41 @@ class Settings(BaseSettings):
 
     http_timeout_seconds: float = 20.0
 
+    # Single-user access control. Empty means "open", which is only allowed on
+    # loopback; a public bind without a token refuses to start. The prefixed
+    # name is the documented one; the bare alias keeps older setups working and
+    # matches the rest of this file's fields.
+    access_token: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TRADEVIEW_ACCESS_TOKEN", "ACCESS_TOKEN"),
+    )
+    session_secret: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TRADEVIEW_SESSION_SECRET", "SESSION_SECRET"),
+    )
+    session_ttl_hours: int = Field(
+        default=24 * 14,
+        validation_alias=AliasChoices("TRADEVIEW_SESSION_TTL_HOURS", "SESSION_TTL_HOURS"),
+    )
+    # Cookies need TLS; plain-HTTP local development turns this off explicitly.
+    cookie_secure: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("TRADEVIEW_COOKIE_SECURE", "COOKIE_SECURE"),
+    )
+    # Expose the MCP adapter at /mcp from the same process and port.
+    mcp_mount: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("TRADEVIEW_MCP_MOUNT", "MCP_MOUNT"),
+    )
+    mcp_token: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TRADEVIEW_MCP_TOKEN", "MCP_TOKEN"),
+    )
+    mcp_allow_writes: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("TRADEVIEW_MCP_ALLOW_WRITES", "MCP_ALLOW_WRITES"),
+    )
+
     # Quote cache: short enough to feel live, long enough not to hammer Yahoo.
     quote_cache_seconds: float = 10.0
     quote_stale_seconds: float = 900.0
@@ -64,7 +101,14 @@ class Settings(BaseSettings):
             value = (PROJECT_ROOT / value).resolve()
         return value
 
-    @field_validator("alpaca_key_id", "alpaca_secret", mode="before")
+    @field_validator(
+        "alpaca_key_id",
+        "alpaca_secret",
+        "access_token",
+        "session_secret",
+        "mcp_token",
+        mode="before",
+    )
     @classmethod
     def _blank_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

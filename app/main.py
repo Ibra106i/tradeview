@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager, suppress
+import os
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from app.api import (
     routes_symbols,
     routes_watchlist,
 )
+from app.auth import AuthConfig, install_auth
 from app.config import Settings, get_settings
 from app.providers.alpaca_provider import AlpacaProvider
 from app.providers.base import AllProvidersFailed, ProviderError
@@ -87,6 +89,8 @@ class Runtime:
 
 def build_runtime(settings: Settings | None = None) -> Runtime:
     settings = settings or get_settings()
+    # A fresh mounted volume is empty; sqlite will not create parents for us.
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = CandleStore(settings.data_dir)
     action_store = CorporateActionStore(settings.data_dir)
     db = StateDB(settings.data_dir / "state.db")
@@ -165,13 +169,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             alert_loop(runtime.alerts, runtime.settings.alert_poll_seconds),
             name="alert-evaluator",
         )
-        try:
-            yield
-        finally:
-            alert_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await alert_task
-            await runtime.aclose()
+        # A mounted ASGI app gets no lifespan of its own; the MCP transport
+        # opens a task group there, so start it alongside ours.
+        async with AsyncExitStack() as stack:
+            inner = getattr(app.state, "mcp_app", None)
+            if inner is not None:
+                await stack.enter_async_context(inner.router.lifespan_context(inner))
+            try:
+                yield
+            finally:
+                alert_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await alert_task
+                await runtime.aclose()
 
     app = FastAPI(
         title="Tradeview",
@@ -269,7 +279,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def _favicon() -> FileResponse:
             return FileResponse(WEB_DIR / "favicon.svg", media_type="image/svg+xml")
 
+    settings = runtime.settings
+    install_auth(
+        app,
+        AuthConfig(
+            token=settings.access_token,
+            session_secret=settings.session_secret,
+            session_ttl_seconds=int(settings.session_ttl_hours) * 3600,
+            cookie_secure=settings.cookie_secure,
+            bearer_tokens=(settings.mcp_token,) if settings.mcp_token else (),
+        ),
+    )
+    # Registered last: the gate sits at "/" and claims one path, so it must not
+    # shadow routes declared after it.
+    if settings.mcp_mount:
+        _mount_mcp(app, settings)
     return app
+
+
+def _mcp_asgi(settings: Settings):  # noqa: ANN202 - Starlette app
+    """Build the MCP adapter's ASGI app for mounting at ``/mcp``."""
+    from app.mcp.config import McpConfig
+    from app.mcp.server import build_server
+
+    config = McpConfig.from_env()
+    # Inside the terminal, the adapter talks to this same process. The port has
+    # to be the one this process actually bound, not the development default:
+    # a hosted container listens on PORT=8080, and dialing 8000 would fail.
+    port = os.environ.get("PORT", "8000").strip() or "8000"
+    config.base_url = f"http://127.0.0.1:{port}"
+    config.allow_writes = settings.mcp_allow_writes
+    # Its HTTP calls cross this app's own auth gate, so carry the login secret.
+    config.upstream_token = settings.access_token
+    config.audit_path = Path(settings.data_dir) / "mcp-audit.jsonl"
+    if settings.mcp_token:
+        config.token = settings.mcp_token
+    server, _context = build_server(config)
+    return server.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1")
+
+
+class _McpGate:
+    """Route exactly ``/mcp`` to the adapter and 404 everything else.
+
+    Mounting at ``/mcp`` makes Starlette strip the prefix and answer the bare
+    path with a 307 to ``/mcp/``; MCP clients post to the URL they were given
+    and should not have to follow a redirect. Sitting at the root and claiming
+    only the one path keeps the public URL stable.
+    """
+
+    def __init__(self, inner):  # noqa: ANN001 - ASGI app
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):  # noqa: ANN001
+        if scope["type"] not in ("http", "websocket"):
+            await self.inner(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path == "/mcp" or path.startswith("/mcp/"):
+            inner_scope = dict(scope)
+            inner_scope["path"] = "/mcp"
+            inner_scope["root_path"] = ""
+            await self.inner(inner_scope, receive, send)
+            return
+        missing = JSONResponse(
+            {"detail": {"code": "not_found", "message": f"No route for {path}"}},
+            status_code=404,
+        )
+        await missing(scope, receive, send)
+
+
+def _mount_mcp(app: FastAPI, settings: Settings) -> None:
+    """Mount the MCP adapter so one host serves the chart and the tools."""
+    try:
+        inner = _mcp_asgi(settings)
+    except Exception as exc:  # pragma: no cover - optional extra
+        log.warning("MCP mount skipped: %s", exc)
+        return
+    # Mounted at the root (last, so declared routes win) and filtered by path.
+    app.state.mcp_app = inner
+    app.mount("/", _McpGate(inner))
+    log.info("MCP adapter mounted at /mcp")
 
 
 app = create_app()
