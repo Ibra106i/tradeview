@@ -297,8 +297,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
+def _public_hosts(settings: Settings) -> list[str]:
+    """Hostnames this process may answer for over the MCP transport.
+
+    The SDK validates the ``Host`` header to defeat DNS rebinding. Behind a
+    proxy the header is the public hostname, so a deployed app has to declare
+    it; naming only loopback makes every public request a 421.
+    """
+    hosts: list[str] = []
+    raw = settings.public_host or ""
+    hosts.extend(part.strip().lower() for part in raw.split(",") if part.strip())
+    fly_app = os.environ.get("FLY_APP_NAME", "").strip().lower()
+    if fly_app:
+        hosts.append(f"{fly_app}.fly.dev")
+    # Loopback stays allowed so local tooling keeps working.
+    hosts.extend(["127.0.0.1", "localhost", "::1", "[::1]"])
+    return list(dict.fromkeys(hosts))
+
+
 def _mcp_asgi(settings: Settings):  # noqa: ANN202 - Starlette app
     """Build the MCP adapter's ASGI app for mounting at ``/mcp``."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
     from app.mcp.config import McpConfig
     from app.mcp.server import build_server
 
@@ -315,7 +335,24 @@ def _mcp_asgi(settings: Settings):  # noqa: ANN202 - Starlette app
     if settings.mcp_token:
         config.token = settings.mcp_token
     server, _context = build_server(config)
-    return server.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1")
+
+    allowed_hosts: list[str] = []
+    allowed_origins: list[str] = []
+    for host in _public_hosts(settings):
+        # A proxied request may carry the bare host or host:port.
+        allowed_hosts.extend([host, f"{host}:*"])
+        allowed_origins.extend(
+            [f"https://{host}", f"http://{host}", f"http://{host}:*"]
+        )
+    return server.streamable_http_app(
+        streamable_http_path="/mcp",
+        host="127.0.0.1",
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=list(dict.fromkeys(allowed_hosts)),
+            allowed_origins=list(dict.fromkeys(allowed_origins)),
+        ),
+    )
 
 
 class _McpGate:

@@ -82,6 +82,13 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("TRADEVIEW_MCP_ALLOW_WRITES", "MCP_ALLOW_WRITES"),
     )
+    # Hostname(s) the MCP transport answers for, comma separated. The MCP SDK
+    # rejects unknown Host headers (DNS-rebinding protection), so a deployed app
+    # must name its public host. FLY_APP_NAME is used automatically when set.
+    public_host: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TRADEVIEW_PUBLIC_HOST", "PUBLIC_HOST"),
+    )
 
     # Quote cache: short enough to feel live, long enough not to hammer Yahoo.
     quote_cache_seconds: float = 10.0
@@ -107,6 +114,7 @@ class Settings(BaseSettings):
         "access_token",
         "session_secret",
         "mcp_token",
+        "public_host",
         mode="before",
     )
     @classmethod

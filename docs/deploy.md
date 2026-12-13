@@ -35,7 +35,21 @@ fly launch --no-deploy          # keep the existing Dockerfile and fly.toml
 fly volumes create tradeview_data --size 1 --region <region> -a <app>
 ```
 
-`fly.toml` already mounts that volume at `/data` and points `DATA_DIR` there.
+`fly.toml` already mounts that volume at `/data`, points `DATA_DIR` there, and
+sets `TRADEVIEW_PUBLIC_HOST` to the app's Fly hostname.
+
+### Why `TRADEVIEW_PUBLIC_HOST` matters
+
+The MCP transport validates the incoming `Host` header to defeat DNS rebinding.
+Locally every request carries `127.0.0.1`, which the SDK allow-lists by default;
+behind Fly's proxy the header is `tradeview-terminal.fly.dev`, so an app that
+never declared its public name answers **421 Misdirected Request** to every MCP
+call. `FLY_APP_NAME` is read automatically when present, but the explicit env var
+keeps the behaviour visible in `fly.toml`. For a custom domain, append it:
+
+```toml
+  TRADEVIEW_PUBLIC_HOST = "tradeview-terminal.fly.dev,tv.example.com"
+```
 
 ## 4. Set the secrets
 
@@ -154,8 +168,19 @@ fly certs add tv.example.com -a <app>
 # then add the A/AAAA records fly prints: fly certs show tv.example.com -a <app>
 ```
 
-No code change is needed — the app signs cookies for whatever host it is served
-on and only cares that the scheme is HTTPS.
+Cookies are host-agnostic, but the MCP transport is not: add the new hostname to
+`TRADEVIEW_PUBLIC_HOST` (see above) and redeploy, or `/mcp` will answer 421 on the
+new domain.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `421 Misdirected Request` on `/mcp` | Public hostname missing from the allow-list | Set `TRADEVIEW_PUBLIC_HOST` to the served hostname, redeploy |
+| Container exits with `refusing to bind 0.0.0.0` | No access token | `fly secrets set TRADEVIEW_ACCESS_TOKEN=...` |
+| Login succeeds but every request still 401 | `TRADEVIEW_COOKIE_SECURE=true` over plain HTTP | Only use `false` for local runs; Fly is HTTPS-only |
+| `sqlite3.OperationalError` on first boot | Volume not mounted at `/data` | Check `[[mounts]]` in `fly.toml` and `fly volumes list` |
+| Charts empty, health OK | No outbound egress to yfinance | `fly ssh console -C "curl -sI https://query1.finance.yahoo.com"` |
 
 ## Local dry run of the production entry point
 

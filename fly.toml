@@ -5,7 +5,7 @@
 # `primary_region` to the Fly region closest to you, before the first deploy.
 
 app = "tradeview-terminal"
-primary_region = "fra"
+primary_region = "sin"
 
 [build]
   dockerfile = "Dockerfile"
@@ -17,6 +17,9 @@ primary_region = "fra"
   DATA_DIR = "/data"
   TRADEVIEW_COOKIE_SECURE = "true"
   TRADEVIEW_MCP_MOUNT = "true"
+  # The MCP transport rejects unknown Host headers; name the public hostname so
+  # https://tradeview-terminal.fly.dev/mcp answers instead of 421.
+  TRADEVIEW_PUBLIC_HOST = "tradeview-terminal.fly.dev"
 
 [mounts]
   source = "tradeview_data"
