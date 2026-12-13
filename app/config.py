@@ -89,6 +89,11 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("TRADEVIEW_PUBLIC_HOST", "PUBLIC_HOST"),
     )
+    # Which profile a bearer token acts as (MCP, curl, scripts).
+    api_profile: str = Field(
+        default="ibrahim",
+        validation_alias=AliasChoices("TRADEVIEW_API_PROFILE", "API_PROFILE"),
+    )
 
     # Quote cache: short enough to feel live, long enough not to hammer Yahoo.
     quote_cache_seconds: float = 10.0

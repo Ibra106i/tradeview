@@ -8,9 +8,16 @@ The container serves three things on one port:
 
 | Surface | URL | Credential |
 | --- | --- | --- |
-| Chart + screener | `https://<app>.fly.dev/` | session cookie from `/login` |
-| REST API | `https://<app>.fly.dev/api...` | cookie **or** `Authorization: Bearer` |
+| Chart + screener | `https://<app>.fly.dev/` | profile password at `/login` |
+| REST API | `https://<app>.fly.dev/api...` | profile cookie **or** `Authorization: Bearer` |
 | MCP tools | `https://<app>.fly.dev/mcp` | `Authorization: Bearer` |
+
+There are exactly two profiles, **Ibrahim** and **Johnny**, shown as cards on the
+sign-in page. Each is claimed once with a username and password; after that the
+password is required every visit. Each profile gets its own `$100,000` paper
+account and its own watchlists, alerts and settings — stored in its own SQLite
+file, so one person's ledger cannot appear in the other's. Prices and candles are
+shared. The bearer token below is for scripts and MCP, not for the browser.
 
 ## 1. Install `flyctl` and sign in
 
@@ -56,8 +63,12 @@ keeps the behaviour visible in `fly.toml`. For a custom domain, append it:
 ```bash
 TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 fly secrets set TRADEVIEW_ACCESS_TOKEN="$TOKEN" -a <app>
-echo "$TOKEN"        # store this in your password manager; it is the login
+echo "$TOKEN"        # store this: it is the script/MCP bearer token
 ```
+
+The token is what makes the deployment private — a public bind refuses to start
+without it. People do **not** type it into the site: they claim a profile with a
+username and password instead. Keep the token for `curl` and MCP clients.
 
 Optional:
 
@@ -67,8 +78,11 @@ Optional:
 # rotate the login without dropping existing sessions.
 fly secrets set TRADEVIEW_SESSION_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 
-# A second bearer token for scripts, so the browser login can stay unchanged.
+# A second bearer token for scripts, separate from the main token.
 fly secrets set TRADEVIEW_MCP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+# Which profile a bearer request acts as (MCP, curl, scripts). Default ibrahim.
+fly secrets set TRADEVIEW_API_PROFILE=ibrahim
 
 # Register the paper/watchlist/alert write tools (off by default).
 fly secrets set TRADEVIEW_MCP_ALLOW_WRITES=1
@@ -100,7 +114,23 @@ curl -s -o /dev/null -w '%{http_code}\n' "$BASE/health"          # 200
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' \
      -H 'accept: text/html' "$BASE/"                              # 302 -> /login
 curl -s -o /dev/null -w '%{http_code}\n' "$BASE/history?symbol=AAPL&tf=1d"   # 401
+curl -s "$BASE/auth/profiles"                                     # both claimed=false
 ```
+
+Claim each profile once (this is the same JSON the sign-in page posts). Do it
+from a browser at `/login`, or from the shell:
+
+```bash
+curl -s -c ibrahim.jar "$BASE/register" -H 'content-type: application/json' \
+  -d '{"profile":"ibrahim","username":"ibrahim","password":"<a long password>"}'
+curl -s -c johnny.jar  "$BASE/register" -H 'content-type: application/json' \
+  -d '{"profile":"johnny","username":"johnny","password":"<another password>"}'
+curl -s -b ibrahim.jar "$BASE/auth/me"      # {"profile":"ibrahim", ..., "$100k" seeded}
+curl -s -b ibrahim.jar "$BASE/paper/account" | head -c 200
+```
+
+Each claim seeds a `$100,000` paper account for that profile. A second claim of
+the same profile is refused with 409; usernames are unique across both profiles.
 
 MCP initialize:
 
@@ -115,7 +145,20 @@ curl -s -D - "$BASE/mcp" \
 
 Expect `HTTP/1.1 200`, an `mcp-session-id` header and an `event: message` body.
 
-Then open `https://<app>.fly.dev/`, enter the token, and the chart loads.
+Then open `https://<app>.fly.dev/`, pick a profile and sign in with its password.
+
+## Data on the volume
+
+```
+/data/accounts.db            # usernames + scrypt digests (no plaintext)
+/data/profiles/ibrahim.db    # owner's paper ledger, watchlists, alerts
+/data/profiles/johnny.db     # guest's, in a separate file
+/data/state.db               # system state (provider health)
+```
+
+An older single-user `/data/state.db` is copied into the `ibrahim` profile on the
+first boot after upgrading, so the existing paper account and lists are kept.
+The copy leaves the original in place as a fallback.
 
 ## 7. Point an MCP client at it
 

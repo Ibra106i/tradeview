@@ -152,16 +152,20 @@ The terminal can be published as one container with a private login. A
 production entry point and refuses a public bind without `TRADEVIEW_ACCESS_TOKEN`.
 
 ```bash
-python3 -c 'import secrets; print(secrets.token_urlsafe(32))'   # your access token
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'   # script token
 fly launch --no-deploy
 fly volumes create tradeview_data --size 1 --region <region>
 fly secrets set TRADEVIEW_ACCESS_TOKEN=<token>
 fly deploy
 ```
 
-Everything — chart, REST API and MCP at `/mcp` — sits behind that one secret.
-Full runbook, including the MCP client config and custom domains, is in
-[`docs/deploy.md`](docs/deploy.md).
+Everything — chart, REST API and MCP at `/mcp` — sits behind that token. Browsers
+do not type it: the sign-in page shows two profiles, **Ibrahim** and **Johnny**.
+Each is claimed once with a username and password, then that password is used
+every visit. Each profile gets its own `$100,000` paper account and its own
+watchlists, alerts and settings; market data is shared. Scripts, curl and MCP
+keep using `Authorization: Bearer` and act as `TRADEVIEW_API_PROFILE`
+(`ibrahim` by default) — see [`docs/deploy.md`](docs/deploy.md).
 
 ## MCP server
 
@@ -321,10 +325,17 @@ data/
   candles/{SYMBOL}/{timeframe}.parquet          # ts, open, high, low, close, volume, provider
   candles/{SYMBOL}/{timeframe}.coverage.json    # ranges already requested upstream
   corporate_actions.parquet                     # symbol, ts, action_type, ratio, cash_amount, provider
-  state.db                                      # watchlists, provider_health, paper_* ledger
+  state.db                                      # provider_health only (system-level)
+  accounts.db                                   # the two profiles' usernames + scrypt digests
+  profiles/ibrahim.db                           # owner: watchlists, alerts, paper_* ledger
+  profiles/johnny.db                            # guest: same tables, separate file
 app/data/universe.json                          # curated US stocks + ETFs
 app/data/directory/{us,de,l}.json               # full exchange listings (script-built)
 ```
+
+The Python app is the one with profiles and password sign-in. The Rust binary is
+a local data server: it still reads `state.db` for watchlists and does not
+implement the two-profile split, so it is not the surface to deploy publicly.
 
 Raw prices are never overwritten with adjusted values; daily bars are stamped at
 venue-local midnight, merging dedupes on the venue trading day, and every write is

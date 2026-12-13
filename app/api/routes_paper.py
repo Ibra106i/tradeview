@@ -11,6 +11,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 
+from app.profiles import for_request
 from app.services.paper import NoPaperAccount, PaperError, PaperOrderNotFound
 from app.storage.paper import PaperConflict, PaperNotFound
 
@@ -71,7 +72,8 @@ def _translate(exc: Exception) -> HTTPException:
 
 
 def _service(request: Request):
-    return request.app.state.paper_service
+    """The signed-in profile's ledger, so two accounts never share fills."""
+    return for_request(request).paper
 
 
 @router.get("/paper/account")

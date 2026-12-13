@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.services.paper import PaperService
-from app.storage.paper import PaperStore
 
 OPEN_NOW = datetime(2026, 6, 9, 14, 0, tzinfo=timezone.utc)
 
@@ -37,8 +36,9 @@ class FakeQuotes:
 @pytest.fixture
 def client(tmp_path):
     app = create_app(Settings(data_dir=tmp_path, provider_chain="yfinance"))
-    app.state.paper_service = PaperService(
-        PaperStore(tmp_path / "state.db"),
+    profile = app.state.profiles["ibrahim"]
+    profile.paper = PaperService(
+        profile.paper_store,
         FakeQuotes({"AAPL": 100.0, "MSFT": 200.0}),
         clock=lambda: OPEN_NOW,
     )

@@ -73,37 +73,23 @@ function renderOnboarding(el, ctx) {
       </div>
     </div>
     <div class="card" style="max-width:560px">
-      <div class="card-head"><div class="card-title">Create your account</div></div>
+      <div class="card-head"><div class="card-title">Open your paper account</div></div>
       <div class="card-body">
         <p class="muted" style="font-size:12px;line-height:1.6;margin:0 0 14px">
-          The account lives in your local <span class="mono">data/state.db</span> next to your
-          watchlists. Starting cash is virtual; resetting the account never touches watchlists.
+          Each profile keeps its own ledger on this server, separate from the other person's.
+          Your account starts with <b>$100,000</b> of virtual cash. Fills are simulated on delayed
+          quotes — no brokerage is contacted and no real money is involved.
         </p>
-        <label class="paper-label" for="pcCash">Starting cash (USD)</label>
-        <div style="display:flex;gap:8px;margin-bottom:14px">
-          <input class="field" id="pcCash" type="number" min="100" step="100" value="100000" inputmode="decimal">
-          <button class="btn btn-sm" data-cash="10000">10k</button>
-          <button class="btn btn-sm" data-cash="100000">100k</button>
-          <button class="btn btn-sm" data-cash="1000000">1M</button>
-        </div>
-        <button class="btn btn-gold" id="pcCreate">${icon('plus')} Create paper account</button>
+        <button class="btn btn-gold" id="pcCreate">${icon('plus')} Start with $100,000</button>
       </div>
     </div>`;
 
-  $$('[data-cash]', el).forEach((btn) => {
-    btn.addEventListener('click', () => { $('#pcCash', el).value = btn.dataset.cash; });
-  });
   $('#pcCreate', el).addEventListener('click', async (event) => {
     const button = event.currentTarget;
-    const cash = Number($('#pcCash', el).value);
-    if (!Number.isFinite(cash) || cash <= 0) {
-      toast({ title: 'Starting cash must be positive', type: 'error' });
-      return;
-    }
     button.disabled = true;
     try {
-      await ctx.api.createPaperAccount(cash);
-      toast({ title: 'Paper account created', message: `${money(cash)} virtual cash`, type: 'success' });
+      await ctx.api.createPaperAccount(100000);
+      toast({ title: 'Paper account created', message: '$100,000 virtual cash', type: 'success' });
       renderPaper(el, ctx);
     } catch (err) {
       button.disabled = false;

@@ -1007,7 +1007,7 @@ export function renderSettings(el, ctx) {
             </select>
           </div>
           <div class="setting-row">
-            <div><div class="setting-label">Quote refresh</div><div class="setting-hint">How often watchlist and header quotes update.</div></div>
+            <div><div class="setting-label">Quote refresh</div><div class="setting-hint">How often header and market quotes update.</div></div>
             <select class="field" id="setRefresh" style="width:110px">
               ${[15, 20, 30, 60].map((s) => `<option value="${s}" ${settings.refreshSeconds === s ? 'selected' : ''}>${s} seconds</option>`).join('')}
             </select>
@@ -1015,10 +1015,6 @@ export function renderSettings(el, ctx) {
           <div class="setting-row">
             <div><div class="setting-label">Adjust for splits &amp; dividends</div><div class="setting-hint">Historical prices adjusted at read time. You can toggle ADJ on the chart too.</div></div>
             <button class="switch ${ctx.state.adjust ? 'is-on' : ''}" id="setAdjust" role="switch" aria-checked="${ctx.state.adjust}" aria-label="Adjust prices"></button>
-          </div>
-          <div class="setting-row">
-            <div><div class="setting-label">Confirm before deleting lists</div><div class="setting-hint">Ask before removing a watchlist.</div></div>
-            <button class="switch ${settings.confirmWatchlistDelete ? 'is-on' : ''}" data-toggle="confirmWatchlistDelete" role="switch" aria-checked="${settings.confirmWatchlistDelete}"></button>
           </div>
         </div>
       </div>
@@ -1046,8 +1042,8 @@ export function renderSettings(el, ctx) {
         <div class="card-head"><div class="card-title">Storage &amp; privacy</div></div>
         <div class="card-body">
           <div class="setting-row">
-            <div><div class="setting-label">Watchlists</div><div class="setting-hint">Stored on this Tradeview server and cached locally.</div></div>
-            <button class="btn btn-sm" id="setExportWl">${icon('download')} Export</button>
+            <div><div class="setting-label">Paper account</div><div class="setting-hint">Each profile keeps its own ledger on this server.</div></div>
+            <button class="btn btn-sm" id="setGoPaper">${icon('wallet')} Open</button>
           </div>
           <div class="setting-row">
             <div><div class="setting-label">Drawings</div><div class="setting-hint">${ctx.countDrawings()} saved drawing${ctx.countDrawings() === 1 ? '' : 's'} across symbols.</div></div>
@@ -1068,8 +1064,8 @@ export function renderSettings(el, ctx) {
         <div class="card-head"><div class="card-title">About Tradeview</div></div>
         <div class="card-body">
           <div class="form-note" style="color:var(--muted);font-size:11.5px">
-            Tradeview is a free, open-data US equities and ETFs terminal: pro charts, watchlists,
-            screening, market breadth, news and price alerts. Built on a FastAPI data spine with a
+            Tradeview is a free, open-data US equities and ETFs terminal: pro charts, a screener,
+            paper trading, market breadth, news and price alerts. Built on a FastAPI data spine with a
             dependency-free canvas chart engine.
           </div>
           <div class="setting-row" style="margin-top:10px">
@@ -1092,10 +1088,7 @@ export function renderSettings(el, ctx) {
     btn.classList.toggle('is-on', next);
     btn.setAttribute('aria-checked', String(next));
   }));
-  $('#setExportWl').addEventListener('click', () => {
-    downloadBlob(new Blob([JSON.stringify(ctx.state.watchlists, null, 2)], { type: 'application/json' }), 'tradeview-watchlists.json');
-    toast({ title: 'Watchlists exported', type: 'success' });
-  });
+  $('#setGoPaper').addEventListener('click', () => ctx.goto('paper'));
   $('#setClearDrawings').addEventListener('click', async () => {
     if (!await confirmDialog({ title: 'Clear all drawings?', message: 'This removes trend lines, levels, boxes and Fibonacci drawings from every chart.', confirmLabel: 'Clear drawings', danger: true })) return;
     ctx.clearDrawings();

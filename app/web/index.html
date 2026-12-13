@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#070a08">
-  <meta name="description" content="Tradeview — a free-data US stock and ETF terminal with professional charts, watchlists, screening and market news.">
+  <meta name="description" content="Tradeview — a free-data US stock and ETF terminal with professional charts, screening, paper trading and market news.">
   <title>Tradeview — US Equities &amp; ETFs</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/app.css">
@@ -22,6 +22,7 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 8l-4 4 4 4M6 12h9"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
     <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
@@ -90,8 +91,9 @@
       </div>
 
       <div class="top-right">
-        <button class="icon-btn mobile-only" id="mobileWlBtn" aria-label="Open watchlist" title="Watchlist">
-          <svg class="ic"><use href="#i-star"/></svg>
+        <button class="profile-chip" id="profileChip" type="button" title="Account">
+          <span class="pc-avatar" id="pcAvatar">·</span>
+          <span class="pc-name" id="pcName">Account</span>
         </button>
         <button class="status-pill" id="marketPill" title="Market clock">
           <span class="status-dot" id="marketDot"></span>
@@ -140,31 +142,6 @@
         </button>
       </nav>
 
-      <aside class="sidebar glass" id="sidebar" aria-label="Watchlist">
-        <div class="side-head">
-          <div class="side-title">Watchlist <span class="count" id="wlCount">0</span></div>
-          <div class="side-actions">
-            <button class="icon-btn sm" id="wlAddBtn" aria-label="Add symbol" title="Add symbol">
-              <svg class="ic"><use href="#i-plus"/></svg>
-            </button>
-            <button class="icon-btn sm" id="wlMenuBtn" aria-label="Watchlist options" title="Watchlist options">
-              <svg class="ic"><use href="#i-more"/></svg>
-            </button>
-          </div>
-        </div>
-        <div class="wl-tabs" id="wlTabs" role="tablist"></div>
-        <div class="wl-list" id="wlList" role="list"></div>
-        <form class="wl-add" id="wlAddForm">
-          <input id="wlAddInput" type="text" placeholder="Add symbol…" autocomplete="off" spellcheck="false" aria-label="Add symbol to watchlist">
-          <button class="icon-btn sm" type="submit" aria-label="Add">
-            <svg class="ic"><use href="#i-plus"/></svg>
-          </button>
-        </form>
-        <div class="side-foot">
-          <span class="live-dot"></span>
-          <span id="sideDataNote">Free delayed data</span>
-        </div>
-      </aside>
 
       <main class="main" id="main">
         <section class="page page-chart is-active" id="page-chart" aria-label="Chart">

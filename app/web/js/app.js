@@ -12,7 +12,6 @@ import {
   addAlert as storeAddAlert, removeAlert as storeRemoveAlert, alertsFor,
   loadAlerts, migrateLocalAlerts, clearAlerts as storeClearAlerts,
   previewAlert as storePreviewAlert,
-  cacheWatchlists, cachedWatchlists,
 } from './store.js';
 import { Chart } from './chart.js';
 import { alertCondition, alertKindLabel } from './alerts.js';
@@ -26,7 +25,7 @@ import {
   setSpeed as replaySetSpeed, atEnd as replayAtEnd, intervalMs,
 } from './replay.js';
 import {
-  toast, openModal, confirmDialog, promptDialog, openPopover, closePopover, menuHTML,
+  toast, openModal, promptDialog, openPopover, closePopover,
 } from './ui.js';
 import { renderMarkets, prefetchMarkets, renderScreener, renderNews, renderAlerts, renderSettings } from './pages.js';
 import { renderBacktest } from './backtest.js';
@@ -45,9 +44,6 @@ const CHART_TYPES = [
   ['line', 'Line'], ['area', 'Area'], ['heikin', 'Heikin Ashi'],
   ['renko', 'Renko'], ['kagi', 'Kagi'], ['linebreak', 'Line break'],
   ['pf', 'Point & figure'], ['range', 'Range bars'],
-];
-const DEFAULT_LISTS = [
-  { name: 'Core', items: ['AAPL', 'MSFT', 'NVDA', 'SPY', 'QQQ', 'TSLA', 'AMZN', 'META'] },
 ];
 const POPULAR = ['AAPL', 'MSFT', 'NVDA', 'SPY', 'QQQ', 'TSLA', 'AMZN', 'META', 'GOOGL', 'AMD'];
 
@@ -68,7 +64,6 @@ let replayTimer = null; // playback interval; always cleared on pause/exit
 let quoteTimer = null;
 let statusTimer = null;
 let refreshing = false;
-let remoteLists = false;
 let brokerInfo = null;
 let alertsReady = false;
 let alertSeen = new Set();
@@ -93,10 +88,10 @@ function init() {
   paintTimeframe();
   paintChartTabs();
   showAlertsBadge();
-  renderWatchlist();
   migrateOldState();
   loadUniverse();
-  loadWatchlists().then(async () => {
+  loadSession();
+  Promise.resolve().then(async () => {
     try {
       await migrateLocalAlerts();
       await loadAlerts();
@@ -579,7 +574,6 @@ function activeAlerts() {
 async function refreshQuotes() {
   if (refreshing) return;
   const symbols = new Set([state.symbol]);
-  for (const symbol of activeListItems()) symbols.add(symbol);
   for (const alert of activeAlerts()) symbols.add(alert.symbol);
   if (state.compare) symbols.add(state.compare);
   refreshing = true;
@@ -588,10 +582,8 @@ async function refreshQuotes() {
     state.quote = quoteCache.get(state.symbol) || null;
     updateQuoteUI();
     refreshAlerts().catch(() => {});
-    $('#sideDataNote').textContent = 'Free delayed data';
   } catch (err) {
     console.warn('quote refresh failed', err);
-    $('#sideDataNote').textContent = 'Quotes reconnecting…';
   } finally {
     refreshing = false;
   }
@@ -640,7 +632,6 @@ function updateQuoteUI() {
   }
   document.title = `${state.symbol} · Tradeview`;
   updateChartHeadQuote();
-  updateWatchlistQuotes();
   updateRightQuote();
 }
 
@@ -845,7 +836,6 @@ function renderChartHead() {
   const pct = change != null && prev ? (change / prev) * 100 : null;
   const info = universeBy.get(state.symbol) || profileCache.get(state.symbol) || {};
   const type = (info.type || 'stock').toUpperCase();
-  const inList = activeList()?.items?.includes(state.symbol);
   const cls = signedClass(pct);
   const open = q?.open ?? fallback?.open;
   const high = q?.high ?? fallback?.high;
@@ -885,13 +875,9 @@ function renderChartHead() {
       <button class="btn btn-sm btn-sell" id="chSell" title="Paper sell (Shift+S)">Sell</button>
     </div>
     <div class="ch-actions">
-      <button class="icon-btn ${inList ? 'is-on' : ''}" id="chStar" title="${inList ? 'Remove from watchlist' : 'Add to watchlist'}" aria-label="Toggle watchlist">
-        ${icon('star')}
-      </button>
       <button class="icon-btn" id="chAlert" title="Create price alert" aria-label="Create alert">${icon('bell')}</button>
       <button class="btn btn-sm" id="chDetails">${icon('info')}<span>Details</span></button>
     </div>`;
-  $('#chStar').addEventListener('click', () => toggleCurrentSymbol());
   $('#chAlert').addEventListener('click', () => { showRightPanel('alerts'); });
   $('#chDetails').addEventListener('click', () => showRightPanel('overview'));
   $('#chBuy').addEventListener('click', () => openTicket('buy'));
@@ -931,15 +917,6 @@ function updateChipStates() {
   $('#logBtn')?.classList.toggle('is-on', state.log);
   $('#compareBtn')?.classList.toggle('is-on', !!state.compare);
   $('#chartTypeBtn')?.classList.toggle('is-on', state.chartType !== 'candles');
-}
-
-async function toggleCurrentSymbol() {
-  const list = activeList();
-  if (!list) { toast({ title: 'No watchlist', type: 'error' }); return; }
-  const present = list.items.includes(state.symbol);
-  if (present) await removeFromList(list, state.symbol);
-  else await addToList(list, state.symbol);
-  renderChartHead();
 }
 
 /* -------------------------------------------------------------------- compare */
@@ -1159,221 +1136,6 @@ function toggleAdjust() {
   loadCompareData();
 }
 
-/* --------------------------------------------------------------------- watchlist */
-function activeList() {
-  return state.watchlists.find((w) => String(w.id) === String(state.activeListId)) || state.watchlists[0] || null;
-}
-
-function activeListItems() {
-  return activeList()?.items || [];
-}
-
-async function loadWatchlists() {
-  let lists = null;
-  let remoteOk = false;
-  try {
-    const res = await api.watchlists();
-    remoteOk = true;
-    lists = res.watchlists;
-    if (!lists.length) {
-      const created = await api.createWatchlist(DEFAULT_LISTS[0].name);
-      for (const symbol of DEFAULT_LISTS[0].items) {
-        try { await api.addItem(created.id, symbol); } catch { /* duplicate */ }
-      }
-      const fresh = await api.watchlists();
-      lists = fresh.watchlists;
-    }
-  } catch {
-    lists = cachedWatchlists();
-  }
-  remoteLists = remoteOk;
-  if (!lists || !lists.length) {
-    lists = [{ id: 'local_core', name: DEFAULT_LISTS[0].name, items: [...DEFAULT_LISTS[0].items] }];
-    remoteLists = false;
-  }
-  state.watchlists = lists.map((w) => ({ ...w, items: [...(w.items || [])] }));
-  if (!state.watchlists.some((w) => String(w.id) === String(state.activeListId))) {
-    state.activeListId = state.watchlists[0].id;
-  }
-  cacheWatchlists(state.watchlists);
-  renderWatchlist();
-  renderChartHead();
-}
-
-function renderWatchlist() {
-  const tabs = $('#wlTabs');
-  const list = $('#wlList');
-  if (!tabs || !list) return;
-  const active = activeList();
-  $('#wlCount').textContent = active?.items.length ?? 0;
-  tabs.innerHTML = state.watchlists.map((w) => `<button class="wl-tab ${active && String(w.id) === String(active.id) ? 'is-active' : ''}" data-list="${esc(w.id)}" role="tab">${esc(w.name)} <span style="opacity:.5">${w.items.length}</span></button>`).join('');
-  tabs.querySelectorAll('[data-list]').forEach((btn) => btn.addEventListener('click', () => {
-    state.activeListId = btn.dataset.list;
-    renderWatchlist();
-    refreshQuotes();
-  }));
-  if (!active || !active.items.length) {
-    list.innerHTML = `<div class="empty">${icon('star')}<span>This list is empty.</span><span style="font-size:10px">Search or add a symbol below.</span></div>`;
-    return;
-  }
-  list.innerHTML = active.items.map((symbol) => {
-    const info = universeBy.get(symbol) || profileCache.get(symbol) || { name: symbol };
-    const q = quoteCache.get(symbol);
-    const cls = q ? signedClass(q.change_percent) : 'flat';
-    return `<div class="wl-row ${symbol === state.symbol ? 'is-active' : ''}" data-symbol="${esc(symbol)}" role="listitem" tabindex="0">
-      <div>
-        <div class="wl-sym">${esc(symbol)}</div>
-        <div class="wl-name" title="${esc(info.name || symbol)}">${esc(info.name || symbol)}</div>
-      </div>
-      <div>
-        <div class="wl-price">${q ? fmtQuote(q.price, q.currency) : '—'}</div>
-        <div class="wl-chg ${cls}">${q ? fmtPct(q.change_percent) : '—'}</div>
-      </div>
-      <button class="wl-remove" data-remove="${esc(symbol)}" aria-label="Remove ${esc(symbol)}">${icon('x')}</button>
-    </div>`;
-  }).join('');
-  list.querySelectorAll('.wl-row').forEach((row) => {
-    row.addEventListener('click', (e) => {
-      if (e.target.closest('[data-remove]')) return;
-      openSymbol(row.dataset.symbol);
-      if (isMobile()) closeMobileDrawers();
-    });
-    row.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSymbol(row.dataset.symbol); }
-    });
-  });
-  list.querySelectorAll('[data-remove]').forEach((btn) => btn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const listRef = activeList();
-    if (listRef) await removeFromList(listRef, btn.dataset.remove);
-    renderChartHead();
-  }));
-}
-
-function updateWatchlistQuotes() {
-  $$('#wlList .wl-row').forEach((row) => {
-    const q = quoteCache.get(row.dataset.symbol);
-    if (!q) return;
-    const price = row.querySelector('.wl-price');
-    const chg = row.querySelector('.wl-chg');
-    if (price) price.textContent = fmtQuote(q.price, q.currency);
-    if (chg) {
-      chg.textContent = fmtPct(q.change_percent);
-      chg.className = `wl-chg ${signedClass(q.change_percent)}`;
-    }
-  });
-}
-
-async function addToList(list, symbol) {
-  const clean = symbol.trim().toUpperCase();
-  if (!/^[A-Z0-9.\-^]{1,12}$/.test(clean)) { toast({ title: 'Invalid symbol', type: 'error' }); return false; }
-  if (list.items.includes(clean)) { toast({ title: `${clean} is already in ${list.name}`, timeout: 2200 }); return false; }
-  if (remoteLists) {
-    try {
-      const updated = await api.addItem(list.id, clean);
-      Object.assign(list, updated);
-    } catch (err) {
-      if (err.status === 409) { toast({ title: `${clean} is already in this list`, timeout: 2200 }); return false; }
-      toast({ title: 'Could not add symbol', message: err.message, type: 'error' });
-      return false;
-    }
-  } else {
-    list.items.push(clean);
-  }
-  cacheWatchlists(state.watchlists);
-  renderWatchlist();
-  ensureQuote(clean);
-  refreshQuotes();
-  toast({ title: `Added ${clean}`, message: list.name, type: 'success', timeout: 2200 });
-  return true;
-}
-
-async function removeFromList(list, symbol) {
-  if (remoteLists) {
-    try {
-      const updated = await api.removeItem(list.id, symbol);
-      Object.assign(list, updated);
-    } catch (err) {
-      toast({ title: 'Could not remove symbol', message: err.message, type: 'error' });
-      return;
-    }
-  } else {
-    list.items = list.items.filter((s) => s !== symbol);
-  }
-  cacheWatchlists(state.watchlists);
-  renderWatchlist();
-  toast({ title: `Removed ${symbol}`, timeout: 1800 });
-}
-
-async function createListFlow() {
-  const name = await promptDialog({ title: 'New watchlist', label: 'List name', placeholder: 'e.g. Semis', confirmLabel: 'Create' });
-  if (!name) return;
-  let created = null;
-  if (remoteLists) {
-    try { created = await api.createWatchlist(name); } catch (err) {
-      toast({ title: 'Could not create list', message: err.message, type: 'error' });
-      return;
-    }
-  } else {
-    created = { id: `local_${Date.now()}`, name, items: [] };
-  }
-  state.watchlists.push(created);
-  state.activeListId = created.id;
-  cacheWatchlists(state.watchlists);
-  renderWatchlist();
-  refreshQuotes();
-  toast({ title: 'Watchlist created', message: name, type: 'success' });
-}
-
-async function renameListFlow() {
-  const list = activeList();
-  if (!list) return;
-  const name = await promptDialog({ title: 'Rename watchlist', label: 'List name', value: list.name, confirmLabel: 'Rename' });
-  if (!name) return;
-  if (remoteLists) {
-    try {
-      const updated = await api.renameWatchlist(list.id, name);
-      Object.assign(list, updated);
-    } catch (err) {
-      toast({ title: 'Could not rename list', message: err.message, type: 'error' });
-      return;
-    }
-  } else {
-    list.name = name;
-  }
-  cacheWatchlists(state.watchlists);
-  renderWatchlist();
-}
-
-async function deleteListFlow() {
-  const list = activeList();
-  if (!list) return;
-  if (state.settings.confirmWatchlistDelete) {
-    const ok = await confirmDialog({
-      title: `Delete “${list.name}”?`,
-      message: 'Symbols are not removed from other lists.',
-      confirmLabel: 'Delete list',
-      danger: true,
-    });
-    if (!ok) return;
-  }
-  if (remoteLists && !String(list.id).startsWith('local_')) {
-    try { await api.deleteWatchlist(list.id); } catch (err) {
-      toast({ title: 'Could not delete list', message: err.message, type: 'error' });
-      return;
-    }
-  }
-  state.watchlists = state.watchlists.filter((w) => String(w.id) !== String(list.id));
-  state.activeListId = state.watchlists[0]?.id ?? null;
-  if (!state.watchlists.length) {
-    state.watchlists = [{ id: `local_${Date.now()}`, name: 'Watchlist', items: [] }];
-    state.activeListId = state.watchlists[0].id;
-  }
-  cacheWatchlists(state.watchlists);
-  renderWatchlist();
-  refreshQuotes();
-}
-
 /* ------------------------------------------------------------------- right panel */
 function showRightPanel(tab = 'overview') {
   state.rightOpen = true;
@@ -1392,9 +1154,8 @@ function setRightPanel(open) {
   state.rightOpen = open;
   if (isNarrowPanel()) {
     $('#rightPanel').classList.toggle('is-open', open);
-    const anyDrawer = $('#sidebar').classList.contains('is-open');
-    $('#backdrop').hidden = !(open || anyDrawer);
-    $('#backdrop').classList.toggle('visible', open || anyDrawer);
+    $('#backdrop').hidden = !open;
+    $('#backdrop').classList.toggle('visible', open);
   } else {
     $('#rightPanel').classList.toggle('is-hidden', !open);
     $('.workspace').classList.toggle('rp-closed', !open);
@@ -1413,7 +1174,6 @@ function bindRightPanel() {
 }
 
 function closeMobileDrawers() {
-  $('#sidebar')?.classList.remove('is-open');
   $('#rightPanel')?.classList.remove('is-open');
   $('#backdrop').hidden = true;
   $('#backdrop').classList.remove('visible');
@@ -1501,7 +1261,6 @@ function rightOverviewHTML(profile, q) {
   const lo = p.week52_low;
   const hi = p.week52_high;
   const ccy = q?.currency || p.currency;
-  const inList = activeList()?.items?.includes(state.symbol);
   const markPct = lo != null && hi != null && price != null && hi > lo ? clamp(((price - lo) / (hi - lo)) * 100, 0, 100) : null;
   return `
     <div class="rp-hero">
@@ -1515,7 +1274,6 @@ function rightOverviewHTML(profile, q) {
       ${q?.stale ? '<span class="tag">delayed cache</span>' : ''}
     </div>
     <div style="display:flex;gap:6px">
-      <button class="btn btn-sm" style="flex:1" id="rpStar">${icon('star')} ${inList ? 'In watchlist' : 'Add to list'}</button>
       <button class="btn btn-sm" style="flex:1" id="rpAlertBtn">${icon('bell')} Alert</button>
     </div>
     ${markPct != null ? `
@@ -1557,10 +1315,6 @@ function rightOverviewHTML(profile, q) {
 }
 
 function bindRightOverview() {
-  $('#rpStar')?.addEventListener('click', async () => {
-    await toggleCurrentSymbol();
-    renderRight('overview');
-  });
   $('#rpAlertBtn')?.addEventListener('click', () => renderRight('alerts'));
 }
 
@@ -1800,7 +1554,6 @@ const COMMANDS = [
   { id: 'go-news', label: 'Go to news', icon: 'news' },
   { id: 'go-alerts', label: 'Go to price alerts', icon: 'bell' },
   { id: 'go-settings', label: 'Go to settings', icon: 'settings' },
-  { id: 'toggle-watch', label: 'Add or remove current symbol from watchlist', icon: 'star' },
   { id: 'toggle-adjust', label: 'Toggle split/dividend adjustment', icon: 'sliders' },
   { id: 'toggle-log', label: 'Toggle logarithmic scale', icon: 'activity' },
   { id: 'snapshot', label: 'Save chart image (PNG)', icon: 'camera' },
@@ -1955,7 +1708,6 @@ function runCommand(id) {
     case 'go-news': goto('news'); break;
     case 'go-alerts': goto('alerts'); break;
     case 'go-settings': goto('settings'); break;
-    case 'toggle-watch': toggleCurrentSymbol(); break;
     case 'toggle-adjust': toggleAdjust(); break;
     case 'toggle-log': $('#logBtn').click(); break;
     case 'snapshot': $('#snapshotBtn').click(); break;
@@ -2013,6 +1765,44 @@ function pageContext() {
   };
 }
 
+/* --------------------------------------------------------------------- account */
+async function loadSession() {
+  try {
+    const res = await fetch('/auth/me', { headers: { Accept: 'application/json' } });
+    if (!res.ok) return;
+    state.me = await res.json();
+    paintProfileChip();
+  } catch {
+    /* the chip stays generic; nothing else depends on it */
+  }
+}
+
+function paintProfileChip() {
+  const me = state.me;
+  if (!me) return;
+  const label = me.display || me.profile || 'Account';
+  if ($('#pcAvatar')) $('#pcAvatar').textContent = label.slice(0, 1).toUpperCase();
+  if ($('#pcName')) $('#pcName').textContent = label;
+  const chip = $('#profileChip');
+  if (chip) chip.title = me.username ? `${label} · @${me.username}` : label;
+}
+
+function openAccountMenu(anchor) {
+  const me = state.me;
+  const label = me?.display || 'Account';
+  openPopover(anchor, `
+    <div class="acct-menu">
+      <div class="acct-id">
+        <span class="pc-avatar">${esc(label.slice(0, 1).toUpperCase())}</span>
+        <span>
+          <b>${esc(label)}</b>
+          <small>${esc(me?.username ? `@${me.username}` : 'Signed in')}</small>
+        </span>
+      </div>
+      <a class="acct-row" href="/logout">${icon('logout')}<span>Sign out</span></a>
+    </div>`, { align: 'end' });
+}
+
 /* ----------------------------------------------------------------------- chrome */
 function bindChrome() {
   $('#brandBtn').addEventListener('click', () => { goto('chart'); chart.fit(); });
@@ -2025,52 +1815,7 @@ function bindChrome() {
   $$('.rail-btn').forEach((btn) => btn.addEventListener('click', () => goto(btn.dataset.page)));
   $$('.mobile-nav button').forEach((btn) => btn.addEventListener('click', () => goto(btn.dataset.page)));
 
-  $('#wlAddBtn').addEventListener('click', () => $('#wlAddInput').focus());
-  $('#wlAddForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const input = $('#wlAddInput');
-    const symbol = input.value.trim().toUpperCase();
-    if (!symbol) return;
-    const list = activeList();
-    if (!list) return;
-    const ok = await addToList(list, symbol);
-    if (ok) input.value = '';
-    input.focus();
-  });
-  $('#wlMenuBtn').addEventListener('click', (e) => {
-    openPopover(e.currentTarget, menuHTML([
-      { title: 'Watchlist' },
-      { id: 'new', label: 'New list…', icon: 'plus' },
-      { id: 'rename', label: 'Rename this list…', icon: 'sliders' },
-      { id: 'export', label: 'Export lists (JSON)', icon: 'download' },
-      { sep: true },
-      { id: 'delete', label: 'Delete this list', icon: 'trash' },
-    ]), {
-      align: 'end',
-      onMount: (el, close) => {
-        el.addEventListener('click', async (ev) => {
-          const btn = ev.target.closest('[data-menu]');
-          if (!btn) return;
-          close();
-          if (btn.dataset.menu === 'new') createListFlow();
-          else if (btn.dataset.menu === 'rename') renameListFlow();
-          else if (btn.dataset.menu === 'delete') deleteListFlow();
-          else if (btn.dataset.menu === 'export') {
-            downloadBlob(new Blob([JSON.stringify(state.watchlists, null, 2)], { type: 'application/json' }), 'tradeview-watchlists.json');
-            toast({ title: 'Watchlists exported', type: 'success' });
-          }
-        });
-      },
-    });
-  });
-
-  $('#mobileWlBtn')?.addEventListener('click', () => {
-    const sidebar = $('#sidebar');
-    const open = !sidebar.classList.contains('is-open');
-    sidebar.classList.toggle('is-open', open);
-    $('#backdrop').hidden = !open;
-    $('#backdrop').classList.toggle('visible', open);
-  });
+  $('#profileChip').addEventListener('click', (e) => openAccountMenu(e.currentTarget));
 
   document.addEventListener('keydown', globalKeys);
 }
@@ -2286,7 +2031,6 @@ async function loadUniverse() {
     const res = await api.symbols();
     universeRows = res.symbols || [];
     for (const row of universeRows) universeBy.set(row.symbol, row);
-    renderWatchlist();
     updateChartHeadQuote();
     if (!state.name || state.name === state.symbol) {
       const info = universeBy.get(state.symbol);

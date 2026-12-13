@@ -21,6 +21,7 @@ from app.services.alerts import (
     parse_expiration,
 )
 from app.services.expr import ExprError, evaluate_condition, validate_expression
+from app.profiles import for_request
 from app.storage.alerts import AlertNotFound
 
 router = APIRouter(tags=["alerts"])
@@ -104,7 +105,8 @@ def _translate(exc: AlertNotFound) -> HTTPException:
 
 
 def _store(request: Request):
-    return request.app.state.alert_store
+    """Alerts belong to the signed-in profile."""
+    return for_request(request).alert_store
 
 
 @router.get("/alerts")

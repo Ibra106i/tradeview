@@ -247,7 +247,7 @@ def test_alert_validation_and_missing_rows(client):
 
 def test_fire_log_reports_threshold_and_in_app_delivery(client):
     alert_id = _create(client).json()["id"]
-    client.app.state.alert_store.record_fire(alert_id, 121.5, deactivate=True)
+    client.app.state.profiles["ibrahim"].alert_store.record_fire(alert_id, 121.5, deactivate=True)
 
     log = client.get("/alerts/log", params={"days": 7}).json()
     assert log["count"] == 1

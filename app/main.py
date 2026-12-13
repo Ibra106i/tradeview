@@ -31,22 +31,21 @@ from app.api import (
     routes_symbols,
     routes_watchlist,
 )
+from app.accounts import AccountStore
 from app.auth import AuthConfig, install_auth
 from app.config import Settings, get_settings
+from app.profiles import ProfileState, build_profiles
 from app.providers.alpaca_provider import AlpacaProvider
 from app.providers.base import AllProvidersFailed, ProviderError
 from app.providers.registry import ProviderRegistry, persist_health_factory
 from app.providers.yfinance_provider import YFinanceProvider
-from app.services.alerts import AlertService, alert_loop
+from app.services.alerts import alert_loop
 from app.services.directory import Directory
 from app.services.history import HistoryService
 from app.services.market_meta import MarketMetaService
-from app.services.paper import PaperService
 from app.services.quotes import QuoteService
 from app.services.universe import Universe
-from app.storage.alerts import AlertStore
 from app.storage.candles import CandleStore, CorporateActionStore
-from app.storage.paper import PaperStore
 from app.storage.state_db import StateDB
 
 log = logging.getLogger(__name__)
@@ -76,9 +75,7 @@ class Runtime:
     registry: ProviderRegistry
     history: HistoryService
     quotes: QuoteService
-    paper: PaperService
-    alert_store: AlertStore
-    alerts: AlertService
+    profiles: dict[str, ProfileState]
     meta: MarketMetaService
     universe: Universe
     directory: Directory
@@ -93,9 +90,10 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = CandleStore(settings.data_dir)
     action_store = CorporateActionStore(settings.data_dir)
+    # System-level state only (provider health). Per-profile data lives in
+    # profiles/<slug>.db so a paper account or watchlist set cannot leak between
+    # the two people using the terminal.
     db = StateDB(settings.data_dir / "state.db")
-    paper_store = PaperStore(settings.data_dir / "state.db")
-    alert_store = AlertStore(settings.data_dir / "state.db")
 
     providers = {
         "yfinance": YFinanceProvider(),
@@ -124,11 +122,10 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         ttl_seconds=settings.quote_cache_seconds,
         stale_seconds=settings.quote_stale_seconds,
     )
-    paper = PaperService(paper_store, quotes)
-    alerts = AlertService(
-        alert_store,
+    profiles = build_profiles(
+        settings.data_dir,
         quotes,
-        history=history,
+        history,
         recheck_seconds=settings.alert_expr_recheck_seconds,
     )
     meta = MarketMetaService(universe, directory=directory)
@@ -145,9 +142,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         registry=registry,
         history=history,
         quotes=quotes,
-        paper=paper,
-        alert_store=alert_store,
-        alerts=alerts,
+        profiles=profiles,
         meta=meta,
         universe=universe,
         directory=directory,
@@ -165,10 +160,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime.settings.data_dir,
             runtime.settings.chains(),
         )
-        alert_task = asyncio.create_task(
-            alert_loop(runtime.alerts, runtime.settings.alert_poll_seconds),
-            name="alert-evaluator",
-        )
+        alert_tasks = [
+            asyncio.create_task(
+                alert_loop(profile.alerts, runtime.settings.alert_poll_seconds),
+                name=f"alert-evaluator-{slug}",
+            )
+            for slug, profile in runtime.profiles.items()
+        ]
         # A mounted ASGI app gets no lifespan of its own; the MCP transport
         # opens a task group there, so start it alongside ours.
         async with AsyncExitStack() as stack:
@@ -178,9 +176,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 yield
             finally:
-                alert_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await alert_task
+                for task in alert_tasks:
+                    task.cancel()
+                for task in alert_tasks:
+                    with suppress(asyncio.CancelledError):
+                        await task
                 await runtime.aclose()
 
     app = FastAPI(
@@ -199,13 +199,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.store = runtime.store
     app.state.action_store = runtime.action_store
     app.state.db = runtime.db
+    app.state.profiles = runtime.profiles
     app.state.registry = runtime.registry
     app.state.history_service = runtime.history
     app.state.history = runtime.history
     app.state.quote_service = runtime.quotes
-    app.state.paper_service = runtime.paper
-    app.state.alert_store = runtime.alert_store
-    app.state.alert_service = runtime.alerts
     app.state.market_meta = runtime.meta
     app.state.universe = runtime.universe
     app.state.directory = runtime.directory
@@ -280,6 +278,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return FileResponse(WEB_DIR / "favicon.svg", media_type="image/svg+xml")
 
     settings = runtime.settings
+    accounts = AccountStore(settings.data_dir / "accounts.db")
     install_auth(
         app,
         AuthConfig(
@@ -288,7 +287,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session_ttl_seconds=int(settings.session_ttl_hours) * 3600,
             cookie_secure=settings.cookie_secure,
             bearer_tokens=(settings.mcp_token,) if settings.mcp_token else (),
+            api_profile=settings.api_profile,
+            accounts=accounts,
         ),
+        # Claiming a profile opens its paper account with the starting balance.
+        on_claim=lambda slug: app.state.profiles[slug].ensure_account(),
     )
     # Registered last: the gate sits at "/" and claims one path, so it must not
     # shadow routes declared after it.
