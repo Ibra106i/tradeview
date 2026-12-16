@@ -230,14 +230,22 @@ async def update_alert(
                 status_code=400,
                 detail={"code": "invalid_argument", "message": str(exc)},
             ) from exc
-    if changes.get("expression"):
+    if "expression" in changes:
+        raw = changes["expression"]
+        expression = raw.strip() if isinstance(raw, str) else ""
+        if not expression:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_expression", "message": "expression is empty"},
+            )
         try:
-            validate_expression(str(changes["expression"]))
+            validate_expression(expression)
         except ExprError as exc:
             raise HTTPException(
                 status_code=400,
                 detail={"code": "invalid_expression", "message": str(exc)},
             ) from exc
+        changes["expression"] = expression
     try:
         current = store.get(alert_id)
     except AlertNotFound as exc:

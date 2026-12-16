@@ -588,6 +588,12 @@ def test_patch_can_change_the_expression_and_cooldown(client):
     assert broken.status_code == 400
     assert broken.json()["detail"]["code"] == "invalid_expression"
 
+    cleared = client.patch(f"/alerts/{created['id']}", json={"expression": "  "})
+    assert cleared.status_code == 400
+    assert cleared.json()["detail"]["code"] == "invalid_expression"
+    kept = next(a for a in client.get("/alerts").json()["alerts"] if a["id"] == created["id"])
+    assert kept["expression"] == "rsi(14) < 30"
+
 
 # ------------------------------------------------------- delivery channels (v3)
 def test_alert_channels_validation_and_create(client):
