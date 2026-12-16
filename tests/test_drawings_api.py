@@ -81,6 +81,40 @@ def test_invalid_payload_is_rejected(client):
     assert bad_symbol.status_code == 422
 
 
+def test_drawing_payload_limits_and_unknown_fields(client):
+    unknown = client.put("/drawings/AAPL", json={"drawings": [{**TREND, "evil": 1}]})
+    assert unknown.status_code == 422
+
+    deep = {"id": "d1", "type": "brush", "points": [[[[[[[[[[1]]]]]]]]]]}
+    assert client.put("/drawings/AAPL", json={"drawings": [deep]}).status_code == 422
+
+    extra_point_key = {
+        "id": "d1",
+        "type": "brush",
+        "points": [{"t": "2026-01-05T00:00:00Z", "p": 1.0, "x": 2}],
+    }
+    assert client.put("/drawings/AAPL", json={"drawings": [extra_point_key]}).status_code == 422
+
+    too_many = {
+        "id": "d1",
+        "type": "brush",
+        "points": [{"t": "2026-01-05T00:00:00Z", "p": 1.0}] * 2001,
+    }
+    assert client.put("/drawings/AAPL", json={"drawings": [too_many]}).status_code == 422
+
+    big = [
+        {"id": f"d{i}", "type": "hline", "p": 1.0, "text": "x" * 190_000}
+        for i in range(6)
+    ]
+    assert client.put("/drawings/AAPL", json={"drawings": big}).status_code == 422
+
+
+def test_request_body_limit_returns_413(client):
+    response = client.put("/drawings/AAPL", json={"drawings": [], "pad": "x" * 2_100_000})
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "payload_too_large"
+
+
 def test_two_profiles_do_not_share_drawings(tmp_path):
     app = create_app(Settings(data_dir=tmp_path, provider_chain="yfinance"))
     other = DrawingStore(tmp_path / "profiles" / "johnny.db")

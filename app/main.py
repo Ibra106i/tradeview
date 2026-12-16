@@ -7,6 +7,7 @@ exactly one provider chain / storage layout.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -84,6 +85,79 @@ class Runtime:
 
     async def aclose(self) -> None:
         await self.registry.aclose()
+
+
+MAX_REQUEST_BODY_BYTES = 2_000_000
+
+
+class BodyLimitMiddleware:
+    """Reject request bodies larger than a fixed limit with HTTP 413.
+
+    Buffers up to the limit so a chunked upload without Content-Length cannot
+    bypass the check. All API payloads are small JSON documents.
+    """
+
+    def __init__(self, app, *, max_bytes: int = MAX_REQUEST_BODY_BYTES):  # noqa: ANN001
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def _reject(self, send) -> None:  # noqa: ANN001
+        body = json.dumps(
+            {
+                "detail": {
+                    "code": "payload_too_large",
+                    "message": f"request body is larger than {self.max_bytes} bytes",
+                }
+            }
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        for key, value in scope.get("headers", []):
+            if key == b"content-length":
+                try:
+                    if int(value) > self.max_bytes:
+                        await self._reject(send)
+                        return
+                except ValueError:
+                    pass
+        messages = []
+        total = 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request":
+                break
+            total += len(message.get("body", b""))
+            if total > self.max_bytes:
+                await self._reject(send)
+                return
+            if not message.get("more_body", False):
+                break
+        index = 0
+
+        async def replay():
+            nonlocal index
+            if index < len(messages):
+                message = messages[index]
+                index += 1
+                return message
+            return await receive()
+
+        await self.app(scope, replay, send)
 
 
 def build_runtime(settings: Settings | None = None) -> Runtime:
@@ -196,6 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         lifespan=lifespan,
     )
+    app.add_middleware(BodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
 
     app.state.runtime = runtime
     app.state.settings = runtime.settings
