@@ -10,6 +10,7 @@ sends, retries and logs. ``delivery`` on a row is the comma-joined channel list.
 from __future__ import annotations
 
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -45,8 +46,17 @@ def _clean_channels(raw: Any, webhook_url: Any) -> tuple[list[str], str | None]:
     if not channels:
         raise ValueError("channels must contain at least one channel")
     url = webhook_url.strip() if isinstance(webhook_url, str) and webhook_url.strip() else None
-    if url and not url.startswith(("http://", "https://")):
-        raise ValueError("webhook_url must start with http:// or https://")
+    if url:
+        try:
+            parts = urlsplit(url)
+            valid = bool(parts.hostname) and parts.scheme.lower() in ("http", "https")
+            credentials = parts.username is not None or parts.password is not None
+        except ValueError as exc:
+            raise ValueError("webhook_url is not a valid URL") from exc
+        if not valid:
+            raise ValueError("webhook_url must start with http:// or https:// and include a host")
+        if credentials:
+            raise ValueError("webhook_url must not include credentials")
     if "webhook" in channels and not url:
         raise ValueError("webhook_url is required when webhook delivery is selected")
     return channels, url

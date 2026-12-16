@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import logging
 import smtplib
+import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from app.models import utc_now
 
@@ -32,6 +35,10 @@ class DeliveryError(RuntimeError):
 
 class DeliveryNotConfigured(DeliveryError):
     """The channel has no server configuration; retrying will not help."""
+
+
+class WebhookBlocked(DeliveryNotConfigured):
+    """The webhook target is not a public internet address."""
 
 
 @dataclass
@@ -162,9 +169,55 @@ def _webhook_payload(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _blocked_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_global
+
+
+def _resolved_addresses(host: str, port: int) -> list[str]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    seen: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        if address not in seen:
+            seen.append(address)
+    return seen
+
+
+async def ensure_public_webhook(url: str) -> None:
+    """Refuse webhook targets that resolve to a loopback, private or reserved IP.
+
+    Checked at send time (not only on save) so a hostname that later resolves
+    to an internal address cannot be used for server-side request forgery.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError as exc:
+        raise DeliveryNotConfigured("webhook URL is not valid") from exc
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise DeliveryNotConfigured("webhook URL must be an http or https URL")
+    if parts.username is not None or parts.password is not None:
+        raise DeliveryNotConfigured("webhook URL must not include credentials")
+    try:
+        addresses = await asyncio.to_thread(_resolved_addresses, parts.hostname, port)
+    except OSError as exc:
+        raise DeliveryError(f"webhook host could not be resolved: {exc}") from exc
+    if not addresses:
+        raise DeliveryError("webhook host did not resolve to any address")
+    if any(_blocked_address(address) for address in addresses):
+        raise WebhookBlocked("webhook URL must target a public internet address")
+
+
 async def _http_post_json(target: str, payload: dict[str, Any], timeout: float) -> None:
     import httpx
 
+    await ensure_public_webhook(target)
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(
@@ -319,4 +372,6 @@ __all__ = [
     "DeliveryConfig",
     "DeliveryError",
     "DeliveryNotConfigured",
+    "WebhookBlocked",
+    "ensure_public_webhook",
 ]

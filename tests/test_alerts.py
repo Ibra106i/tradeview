@@ -837,3 +837,35 @@ def test_delivery_routes_channels_log_and_test_send(client):
     assert retry["retried"] == 0  # pending rows are left to the loop, not failed
     assert client.post("/alerts/999/test").status_code == 404
 
+
+def test_webhook_url_requires_http_host_and_no_credentials(client):
+    assert _create(client, channels=["webhook"], webhook_url="http://").status_code == 422
+    assert (
+        _create(
+            client, channels=["webhook"], webhook_url="https://user:pass@example.com/hook"
+        ).status_code
+        == 422
+    )
+    assert (
+        _create(client, channels=["webhook"], webhook_url="https://example.com/hook").status_code
+        == 201
+    )
+
+
+async def test_internal_webhook_targets_are_blocked_before_any_request(client):
+    for url in (
+        "http://127.0.0.1:9/hook",
+        "http://localhost:9/hook",
+        "http://[::1]:9/hook",
+        "http://10.0.0.5/hook",
+        "http://169.254.169.254/latest/meta-data",
+    ):
+        created = _create(client, channels=["webhook"], webhook_url=url).json()
+        result = client.post(f"/alerts/{created['id']}/test")
+        assert result.status_code == 200
+        body = result.json()
+        assert body["delivered"] is False
+        entry = body["results"][0]
+        assert entry["status"] == "failed"
+        assert "public internet" in entry["error"], entry
+
