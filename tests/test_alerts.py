@@ -866,6 +866,52 @@ async def test_synchronous_senders_run_off_the_event_loop(tmp_path):
     assert seen["async"] == main_thread
 
 
+def test_delivery_log_masks_webhook_targets_and_errors(client):
+    from app.services.alert_delivery import mask_text_urls, mask_webhook_target
+
+    secret = "https://hooks.example.com/services/T/B/SECRET_TOKEN?token=abc"
+    assert mask_webhook_target(secret) == "https://hooks.example.com/…"
+    masked = mask_text_urls(f"POST {secret} failed")
+    assert masked == "POST https://hooks.example.com/… failed"
+    assert "SECRET_TOKEN" not in masked
+
+    profile = client.app.state.profiles["ibrahim"]
+    created = _create(client, channels=["webhook"], webhook_url=secret).json()
+    fired = profile.alert_store.record_fire(created["id"], 121.0, deactivate=False)
+    log = client.get("/alerts/deliveries").json()
+    row = next(r for r in log["deliveries"] if r["event_id"] == fired["event_id"])
+    assert row["target"] == "https://hooks.example.com/…"
+    assert "SECRET_TOKEN" not in str(log)
+
+
+async def test_webhook_url_is_masked_in_delivery_errors(tmp_path):
+    clock = MovingClock(utc_now().replace(microsecond=0))
+    store = AlertStore(tmp_path / "a.db", clock=clock)
+    secret = "https://hooks.example.com/hook/SECRET_TOKEN"
+    alert = store.create(
+        {
+            "symbol": "AAPL",
+            "price": 100.0,
+            "condition": "greater",
+            "auto_deactivate": False,
+            "channels": ["webhook"],
+            "webhook_url": secret,
+        }
+    )
+    store.record_fire(alert["id"], 101.0, deactivate=False)
+
+    async def failing_sender(target, payload, timeout):
+        raise RuntimeError(f"connect failed for {target}")
+
+    delivery = AlertDelivery(
+        store, DeliveryConfig(max_attempts=1), clock=clock, webhook_sender=failing_sender
+    )
+    await delivery.process_pending()
+    row = store.deliveries()[0]
+    assert "SECRET_TOKEN" not in row["last_error"]
+    assert row["last_error"] == "connect failed for https://hooks.example.com/…"
+
+
 async def test_concurrent_process_pending_sends_each_row_once(tmp_path):
     clock = MovingClock(utc_now().replace(microsecond=0))
     store = AlertStore(tmp_path / "a.db", clock=clock)

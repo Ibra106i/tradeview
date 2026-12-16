@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models import Timeframe, utc_now, validate_symbol
-from app.services.alert_delivery import CHANNELS
+from app.services.alert_delivery import CHANNELS, mask_text_urls, mask_webhook_target
 from app.services.alerts import (
     CONDITIONS,
     completed_bars,
@@ -60,6 +60,15 @@ def _clean_channels(raw: Any, webhook_url: Any) -> tuple[list[str], str | None]:
     if "webhook" in channels and not url:
         raise ValueError("webhook_url is required when webhook delivery is selected")
     return channels, url
+
+
+def _mask_delivery(row: dict[str, Any]) -> dict[str, Any]:
+    masked = dict(row)
+    if masked.get("channel") == "webhook" and masked.get("target"):
+        masked["target"] = mask_webhook_target(masked["target"])
+    if masked.get("last_error"):
+        masked["last_error"] = mask_text_urls(masked["last_error"])
+    return masked
 
 
 def _delivery_summary(rows: list[dict[str, Any]]) -> str:
@@ -412,7 +421,7 @@ async def alert_deliveries(
     limit: int = Query(default=200, ge=1, le=1000),
 ) -> dict[str, Any]:
     store = _store(request)
-    rows = store.deliveries(days=days, alert_id=alert_id, limit=limit)
+    rows = [_mask_delivery(row) for row in store.deliveries(days=days, alert_id=alert_id, limit=limit)]
     return {
         "deliveries": rows,
         "count": len(rows),
@@ -431,7 +440,7 @@ async def retry_deliveries(payload: DeliveryRetry, request: Request) -> dict[str
     return {
         "retried": retried,
         "attempted": len(attempted),
-        "deliveries": store.deliveries(days=7, limit=200),
+        "deliveries": [_mask_delivery(row) for row in store.deliveries(days=7, limit=200)],
         "as_of": utc_now().isoformat(),
     }
 
@@ -451,6 +460,7 @@ async def test_alert_delivery(alert_id: int, request: Request) -> dict[str, Any]
             detail={"code": "unavailable", "message": "delivery service is not running"},
         )
     results = await delivery.send_test(alert)
+    results = [_mask_delivery(item) for item in results]
     return {
         "alert_id": alert_id,
         "results": results,

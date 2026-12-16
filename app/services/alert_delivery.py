@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import ipaddress
 import logging
+import re
 import smtplib
 import socket
 from dataclasses import dataclass
@@ -169,6 +170,32 @@ def _webhook_payload(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+
+def mask_webhook_target(url: Any) -> Any:
+    """Keep scheme and host, hide path/query/fragment where tokens live."""
+    if not isinstance(url, str) or not url:
+        return url
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return "…"
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return "…"
+    suffix = ":" + str(port) if port and port not in (80, 443) else ""
+    hidden = bool(parts.path and parts.path != "/") or bool(parts.query) or bool(parts.fragment)
+    return f"{parts.scheme}://{host}{suffix}" + ("/…" if hidden else "")
+
+
+def mask_text_urls(text: Any) -> Any:
+    if not isinstance(text, str) or not text:
+        return text
+    return _URL_RE.sub(lambda match: str(mask_webhook_target(match.group(0))), text)
+
+
 def _blocked_address(address: str) -> bool:
     try:
         ip = ipaddress.ip_address(address)
@@ -307,17 +334,18 @@ class AlertDelivery:
             if not final:
                 delay = self.config.retry_seconds * attempts
                 next_attempt = (now + timedelta(seconds=delay)).isoformat()
+            safe_error = mask_text_urls(str(exc))[:500]
             log.warning(
                 "alert delivery %s (%s) failed on attempt %s: %s",
                 row.get("id"),
                 channel,
                 attempts,
-                exc,
+                safe_error,
             )
             return self.store.finish_delivery(
                 row["id"],
                 status="failed" if final else "pending",
-                error=str(exc)[:500],
+                error=safe_error,
                 target=target if isinstance(target, str) and target else None,
                 next_attempt_at=next_attempt,
             )
@@ -359,7 +387,13 @@ class AlertDelivery:
                         _webhook_payload(row),
                         float(self.config.webhook_timeout_seconds),
                     )
-                    results.append({"channel": channel, "status": "delivered", "target": str(target)})
+                    results.append(
+                        {
+                            "channel": channel,
+                            "status": "delivered",
+                            "target": mask_webhook_target(str(target)),
+                        }
+                    )
                 else:
                     results.append({"channel": channel, "status": "failed", "error": "unknown channel"})
             except Exception as exc:  # noqa: BLE001 - report each channel separately
@@ -367,8 +401,8 @@ class AlertDelivery:
                     {
                         "channel": channel,
                         "status": "failed",
-                        "target": target,
-                        "error": str(exc)[:500],
+                        "target": mask_webhook_target(target) if channel == "webhook" else target,
+                        "error": mask_text_urls(str(exc))[:500],
                     }
                 )
         return results
@@ -382,4 +416,6 @@ __all__ = [
     "DeliveryNotConfigured",
     "WebhookBlocked",
     "ensure_public_webhook",
+    "mask_text_urls",
+    "mask_webhook_target",
 ]

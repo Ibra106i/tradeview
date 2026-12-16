@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from app.models import Timeframe, utc_now
+from app.services.alert_delivery import mask_text_urls, mask_webhook_target
 from app.services.expr import ExprError, evaluate_condition
 from app.services.quotes import QuoteService
 from app.storage.alerts import AlertStore
@@ -164,9 +165,13 @@ class AlertService:
                             {
                                 "channel": row.get("channel"),
                                 "status": row.get("status"),
-                                "target": row.get("target"),
+                                "target": (
+                                    mask_webhook_target(row.get("target"))
+                                    if row.get("channel") == "webhook"
+                                    else row.get("target")
+                                ),
                                 "attempts": row.get("attempts"),
-                                "last_error": row.get("last_error"),
+                                "last_error": mask_text_urls(row.get("last_error")),
                             }
                             for row in rows
                         ]
