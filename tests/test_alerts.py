@@ -838,6 +838,27 @@ def test_delivery_routes_channels_log_and_test_send(client):
     assert client.post("/alerts/999/test").status_code == 404
 
 
+async def test_synchronous_senders_run_off_the_event_loop(tmp_path):
+    import threading
+
+    delivery = AlertDelivery(AlertStore(tmp_path / "a.db"))
+    main_thread = threading.get_ident()
+    seen = {}
+
+    def sync_sender(value):
+        seen["sync"] = threading.get_ident()
+        return value + 1
+
+    async def async_sender(value):
+        seen["async"] = threading.get_ident()
+        return value + 2
+
+    assert await delivery._call(sync_sender, 1) == 2
+    assert seen["sync"] != main_thread
+    assert await delivery._call(async_sender, 1) == 3
+    assert seen["async"] == main_thread
+
+
 def test_webhook_url_requires_http_host_and_no_credentials(client):
     assert _create(client, channels=["webhook"], webhook_url="http://").status_code == 422
     assert (

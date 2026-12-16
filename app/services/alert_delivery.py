@@ -250,7 +250,11 @@ class AlertDelivery:
         self._webhook_sender = webhook_sender or _http_post_json
 
     async def _call(self, fn: Callable[..., Any], *args: Any) -> Any:
-        result = fn(*args)
+        # SMTP is blocking socket I/O; run sync senders in a worker thread so a
+        # slow mail server cannot freeze the event loop that serves the API.
+        if inspect.iscoroutinefunction(fn):
+            return await fn(*args)
+        result = await asyncio.to_thread(fn, *args)
         if inspect.isawaitable(result):
             return await result
         return result
