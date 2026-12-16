@@ -940,6 +940,24 @@ async def test_concurrent_process_pending_sends_each_row_once(tmp_path):
     assert store.deliveries()[0]["status"] == "delivered"
 
 
+def test_test_and_retry_endpoints_are_rate_limited(client):
+    from app.api.routes_alerts import TEST_RATE_LIMIT
+
+    created = _create(client).json()
+    for _ in range(TEST_RATE_LIMIT):
+        assert client.post(f"/alerts/{created['id']}/test").status_code == 200
+    limited = client.post(f"/alerts/{created['id']}/test")
+    assert limited.status_code == 429
+    assert limited.json()["detail"]["code"] == "rate_limited"
+    assert limited.headers.get("retry-after")
+
+    for _ in range(TEST_RATE_LIMIT):
+        assert client.post("/alerts/deliveries/retry", json={}).status_code == 200
+    limited_retry = client.post("/alerts/deliveries/retry", json={})
+    assert limited_retry.status_code == 429
+    assert limited_retry.json()["detail"]["code"] == "rate_limited"
+
+
 def test_webhook_url_requires_http_host_and_no_credentials(client):
     assert _create(client, channels=["webhook"], webhook_url="http://").status_code == 422
     assert (

@@ -9,6 +9,7 @@ sends, retries and logs. ``delivery`` on a row is the comma-joined channel list.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -34,6 +35,51 @@ Resolution = Literal["1m", "5m", "15m", "30m", "1h", "1d"]
 Kind = Literal["price", "drawing", "indicator", "expression"]
 Channel = Literal["in_app", "email", "webhook"]
 DELIVERY = "in_app"
+TEST_RATE_LIMIT = 20
+TEST_RATE_WINDOW_SECONDS = 60.0
+
+
+class _RateLimiter:
+    def __init__(self, limit: int, window: float):
+        self.limit = limit
+        self.window = window
+        self._hits: dict[str, list[float]] = {}
+
+    def allow(self, key: str) -> tuple[bool, float]:
+        now = time.monotonic()
+        cutoff = now - self.window
+        hits = [stamp for stamp in self._hits.get(key, []) if stamp > cutoff]
+        if len(hits) >= self.limit:
+            self._hits[key] = hits
+            return False, max(0.0, self.window - (now - hits[0]))
+        hits.append(now)
+        self._hits[key] = hits
+        return True, 0.0
+
+
+def _limiter(request: Request) -> _RateLimiter:
+    limiter = getattr(request.app.state, "alert_rate_limiter", None)
+    if limiter is None:
+        limiter = _RateLimiter(TEST_RATE_LIMIT, TEST_RATE_WINDOW_SECONDS)
+        request.app.state.alert_rate_limiter = limiter
+    return limiter
+
+
+def _enforce_rate(request: Request, action: str) -> None:
+    """Small per-profile limit for endpoints that send or retry deliveries."""
+    profile = for_request(request).slug
+    allowed, retry_after = _limiter(request).allow(f"{profile}:{action}")
+    if allowed:
+        return
+    seconds = max(1, int(retry_after) + 1)
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail={
+            "code": "rate_limited",
+            "message": f"too many {action} requests; try again in {seconds} seconds",
+        },
+        headers={"Retry-After": str(seconds)},
+    )
 
 
 def _clean_channels(raw: Any, webhook_url: Any) -> tuple[list[str], str | None]:
@@ -432,6 +478,7 @@ async def alert_deliveries(
 
 @router.post("/alerts/deliveries/retry")
 async def retry_deliveries(payload: DeliveryRetry, request: Request) -> dict[str, Any]:
+    _enforce_rate(request, "delivery retry")
     profile = for_request(request)
     store = profile.alert_store
     retried = store.retry_deliveries(payload.event_ids)
@@ -447,6 +494,7 @@ async def retry_deliveries(payload: DeliveryRetry, request: Request) -> dict[str
 
 @router.post("/alerts/{alert_id}/test")
 async def test_alert_delivery(alert_id: int, request: Request) -> dict[str, Any]:
+    _enforce_rate(request, "alert test")
     profile = for_request(request)
     store = profile.alert_store
     try:
