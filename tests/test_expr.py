@@ -184,6 +184,13 @@ def test_deep_nesting_is_bounded():
         validate_expression(source)
 
 
+def test_deep_function_nesting_is_bounded_without_recursion_error():
+    source = "abs(" * 350 + "close" + ")" * 350
+    assert len(source) < 2000
+    with pytest.raises(ExprError, match="nested too deeply"):
+        validate_expression(source)
+
+
 def test_valid_expressions_pass_validation():
     for source in [
         "close > sma(close, 20)",

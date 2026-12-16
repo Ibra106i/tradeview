@@ -306,12 +306,16 @@ class _Parser:
             if value in KEYWORDS:
                 raise ExprError(f"{value!r} is a keyword, not a value (line {line}, column {col})")
             if self.accept_op("("):
-                args: list[tuple] = []
-                if not self.accept_op(")"):
-                    args.append(self._or())
-                    while self.accept_op(","):
+                self._enter()
+                try:
+                    args: list[tuple] = []
+                    if not self.accept_op(")"):
                         args.append(self._or())
-                    self.expect_op(")")
+                        while self.accept_op(","):
+                            args.append(self._or())
+                        self.expect_op(")")
+                finally:
+                    self._leave()
                 return ("call", value, args)
             return ("series", value)
         if kind == "sep":

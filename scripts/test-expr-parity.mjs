@@ -235,6 +235,7 @@ const VALIDATION = [
   'close > 0\nclose > 1',           // two conditions
   '# only a comment',               // no statements
   'a = close > 0\nb = a and volume > 0\nb', // boolean variables valid
+  'abs('.repeat(30) + 'close' + ')'.repeat(30) + ' > 0', // nested calls too deep
 ];
 
 const SERIES_CASES = { flat: FLAT, rise: RISE, fall: FALL };

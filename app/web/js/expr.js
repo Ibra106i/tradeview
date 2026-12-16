@@ -435,11 +435,17 @@ class Parser {
         );
       }
       if (this.acceptOp('(')) {
-        const args = [];
-        if (!this.acceptOp(')')) {
-          args.push(this.parseOr());
-          while (this.acceptOp(',')) args.push(this.parseOr());
-          this.expectOp(')');
+        this.enter();
+        let args;
+        try {
+          args = [];
+          if (!this.acceptOp(')')) {
+            args.push(this.parseOr());
+            while (this.acceptOp(',')) args.push(this.parseOr());
+            this.expectOp(')');
+          }
+        } finally {
+          this.leave();
         }
         return { type: 'call', name: token.value, args };
       }
