@@ -373,6 +373,56 @@ class HistoryService:
             actions_applied=actions_applied,
         )
 
+    async def get_cached_history(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        start: datetime,
+        end: datetime,
+        adjusted: bool = True,
+    ) -> HistoryResult | None:
+        """Read-only history from the local parquet cache; never calls a provider.
+
+        Returns ``None`` when the symbol has no cached bars in the range, so a
+        bulk scan can tell uncached symbols apart from symbols with no match.
+        """
+        symbol = validate_symbol(symbol)
+        start = to_utc(start)
+        end = to_utc(end)
+        frame = self.store.read(symbol, timeframe)
+        if frame.empty:
+            return None
+        info = market_for_symbol(symbol)
+        if timeframe == Timeframe.D1:
+            lo_day, hi_day = local_date(info, start), local_date(info, end)
+            view = frame[
+                frame["ts"].map(
+                    lambda stamp: lo_day
+                    <= local_date(info, stamp.to_pydatetime())
+                    <= hi_day
+                )
+            ].copy()
+        else:
+            view = frame[(frame["ts"] >= start) & (frame["ts"] <= end)].copy()
+        if view.empty:
+            return None
+        if adjusted:
+            actions = self.action_store.read_for_symbol(symbol)
+            if actions is not None and not actions.empty:
+                view = apply_corporate_actions(view, actions)
+        candles = self._to_candles(view, symbol)
+        return HistoryResult(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            adjusted=adjusted,
+            candles=candles,
+            stale=True,
+            providers=sorted({candle.provider for candle in candles}),
+            coverage_complete=False,
+        )
+
     def rows_cached(self, symbol: str, timeframe: Timeframe) -> int:
         return self.store.count(symbol, timeframe)
 

@@ -193,6 +193,71 @@ export function drawingLabel(drawing) {
   return `${meta.label} ${priceText(drawing.p1)} → ${priceText(drawing.p2)}`;
 }
 
+/** Draggable anchor slots of a drawing, in handle order.
+ *
+ * Each slot names the timestamp/price keys it writes, or a brush point index.
+ * Horizontal lines have no time handle; they move up and down as a whole. */
+export function drawingSlots(drawing) {
+  if (!drawing) return [];
+  if (drawing.type === 'hline') return [{ pKey: 'p' }];
+  if (drawing.type === 'text') return [{ tKey: 't', pKey: 'p' }];
+  if (drawing.type === 'brush') {
+    const points = drawing.points || [];
+    if (points.length < 2) return [];
+    return [{ point: 0 }, { point: points.length - 1 }];
+  }
+  const out = [];
+  for (const n of [1, 2, 3]) {
+    if (drawing[`t${n}`] != null && drawing[`p${n}`] != null) {
+      out.push({ tKey: `t${n}`, pKey: `p${n}` });
+    }
+  }
+  return out;
+}
+
+/** Move a whole drawing: times go through `remapTime`, prices add `deltaPrice`. */
+export function moveDrawing(drawing, remapTime, deltaPrice = 0) {
+  const next = { ...drawing };
+  const shift = (t) => (t == null ? t : remapTime(t));
+  if (drawing.type === 'hline') {
+    next.p = drawing.p + deltaPrice;
+    if (drawing.t != null) next.t = shift(drawing.t);
+    return next;
+  }
+  if (drawing.type === 'text') {
+    next.t = shift(drawing.t);
+    next.p = drawing.p + deltaPrice;
+    return next;
+  }
+  if (drawing.type === 'brush') {
+    next.points = (drawing.points || []).map((point) => ({
+      t: shift(point.t), p: point.p + deltaPrice,
+    }));
+    return next;
+  }
+  for (const n of [1, 2, 3]) {
+    if (drawing[`t${n}`] != null) next[`t${n}`] = shift(drawing[`t${n}`]);
+    if (drawing[`p${n}`] != null) next[`p${n}`] = drawing[`p${n}`] + deltaPrice;
+  }
+  return next;
+}
+
+/** Move one anchor handle to a new time and/or price. Returns a new drawing. */
+export function setDrawingAnchor(drawing, slot, t, p) {
+  const next = { ...drawing };
+  if (slot?.point != null) {
+    const points = (drawing.points || []).map((point) => ({ ...point }));
+    if (!points[slot.point]) return drawing;
+    if (t != null) points[slot.point].t = t;
+    if (p != null) points[slot.point].p = p;
+    next.points = points;
+    return next;
+  }
+  if (slot?.tKey && t != null) next[slot.tKey] = t;
+  if (slot?.pKey && p != null) next[slot.pKey] = p;
+  return next;
+}
+
 export default {
   DRAWING_TYPES,
   TYPE_MAP,
@@ -204,4 +269,7 @@ export default {
   mergeDrawingView,
   migrateLegacyDrawings,
   drawingLabel,
+  drawingSlots,
+  moveDrawing,
+  setDrawingAnchor,
 };

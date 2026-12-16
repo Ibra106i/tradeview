@@ -106,6 +106,24 @@ const EXPRESSIONS = [
   'atr(1) > 0',
   'highest(close, 1) >= close',
   'lowest(close, 1) <= close',
+  'close > wma(close, 5)',
+  'stdev(close, 10) > 0',
+  'sum(volume, 5) > 0',
+  'change(close, 3) > 0',
+  'roc(close, 5) > 0',
+  'close > bb_upper(close, 10, 2)',
+  'close < bb_lower(close, 10, 2)',
+  'if(close > open, close, open) > open',
+  'nz(close / 0, close) > 0',
+  'pow(close, 2) > 0',
+  'sqrt(abs(close - open)) > 0',
+  'round(close) >= floor(close)',
+  'ceil(close) >= floor(close)',
+  'sign(close - open) >= -1',
+  'fast = sma(close, 5)\nslow = sma(close, 10)\ncross_above(fast, slow)',
+  'up = close > open\nup and volume > 0',
+  '// comment line\nzone = if(close > open, high, low)\nclose >= nz(zone, close)',
+  'a = close - open; b = abs(a)\nb > 0',
 ];
 
 /* Numeric rules compared value-by-value. Booleans cannot prove this: drift in a
@@ -137,6 +155,27 @@ const NUMERIC_EXPRESSIONS = [
   'hl2 - hlc3',
   'ohlc4 - close',
   'ema(close, 5) - ema(close, 10)',
+  'wma(close, 7)',
+  'stdev(close, 9)',
+  'sum(volume, 5)',
+  'change(close, 4)',
+  'roc(close, 6)',
+  'bb_upper(close, 10, 2)',
+  'bb_lower(close, 10, 2)',
+  'if(close > open, close, open)',
+  'nz(close / 0, 1)',
+  'nz(close / 0)',
+  'pow(close, 2)',
+  'pow(close, 0.5)',
+  'pow(0 - close, 0.5)',
+  'sqrt(abs(close - open))',
+  'sqrt(0 - close)',
+  'floor(close)',
+  'ceil(close)',
+  'round(close)',
+  'sign(close - open)',
+  'base = sma(close, 5)\nbase - close',
+  'span = high - low; span / close',
 ];
 
 const VALIDATION = [
@@ -167,6 +206,35 @@ const VALIDATION = [
   'close ** 2 > 1',              // unsupported operator
   'close != 0',                  // supported
   'close == close',              // supported
+  'wma(close) > 0',              // arity
+  'stdev(close, 0) > 0',         // period too small
+  'change(close) > 0',           // arity
+  'roc(close, 0) > 0',           // period too small
+  'bb_upper(close, 10) > 0',     // arity
+  'bb_upper(close, 10, 0) > 0',  // multiplier too small
+  'bb_lower(close, 10, close) > 0', // non-constant multiplier
+  'bb_upper(close, 10, 2) > bb_lower(close, 10, 2)', // supported
+  'if(close > open, high, low) > 0', // supported
+  'if(close, high, low) > 0',       // condition is not a comparison
+  'if(close > open, high) > 0',     // arity
+  'nz(close) > 0',                  // supported
+  'nz(close / 0, 1) > 0',           // supported
+  'pow(close, 2) > 0',              // supported
+  'sqrt(close) > 0',                // supported
+  'floor(close) > 0',               // supported
+  'ceil(close) > 0',                // supported
+  'round(close) > 0',               // supported
+  'sign(close) > 0',                // supported
+  'a = sma(close, 5)\nclose > a',   // script valid
+  'a = sma(close, 5); close > a',   // semicolon valid
+  'a = sma(close, 5)\na',           // ends numeric
+  'a = close',                      // ends on assignment
+  'a = \nclose > 0',                // empty assignment
+  'sma = 1\nclose > 0',             // reserved function name
+  'a = 1\na = 2\nclose > a',        // duplicate variable
+  'close > 0\nclose > 1',           // two conditions
+  '# only a comment',               // no statements
+  'a = close > 0\nb = a and volume > 0\nb', // boolean variables valid
 ];
 
 const SERIES_CASES = { flat: FLAT, rise: RISE, fall: FALL };

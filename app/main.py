@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import (
     routes_alerts,
     routes_backtest,
+    routes_drawings,
     routes_health,
     routes_history,
     routes_market,
@@ -39,6 +40,7 @@ from app.providers.alpaca_provider import AlpacaProvider
 from app.providers.base import AllProvidersFailed, ProviderError
 from app.providers.registry import ProviderRegistry, persist_health_factory
 from app.providers.yfinance_provider import YFinanceProvider
+from app.services.alert_delivery import DeliveryConfig
 from app.services.alerts import alert_loop
 from app.services.directory import Directory
 from app.services.history import HistoryService
@@ -127,6 +129,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         quotes,
         history,
         recheck_seconds=settings.alert_expr_recheck_seconds,
+        delivery_config=DeliveryConfig.from_settings(settings),
     )
     meta = MarketMetaService(universe, directory=directory)
 
@@ -217,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_watchlist.router)
     app.include_router(routes_paper.router)
     app.include_router(routes_alerts.router)
+    app.include_router(routes_drawings.router)
     app.include_router(routes_backtest.router)
     app.include_router(routes_screen.router)
 

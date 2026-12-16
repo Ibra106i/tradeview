@@ -40,7 +40,7 @@ no repeating an unchanged failing call, and every claim in the ledger tagged
 | 5 Bar replay | done | `docs/evidence/bar-replay/` | `node --test scripts/test-replay.mjs` + `pytest tests/test_paper.py` |
 | 6 Alerts v2 | done | `docs/evidence/alerts-v2/` | `pytest tests/test_expr.py tests/test_alerts.py` + `node --test scripts/test-alert-expr.mjs` |
 | 7 Strategy tester | done | `docs/evidence/strategy-tester/` | `pytest tests/test_backtest.py` + `node --test scripts/test-backtest.mjs` |
-| 8 Script layer | done | `docs/evidence/script-layer/` | `pytest tests/test_screen.py` + `node --test scripts/test-expr-parity.mjs scripts/test-expr-wiring.mjs` |
+| 8 Script layer | done | `docs/evidence/script-layer/` | `pytest tests/test_screen.py` + `node --test scripts/test-expr-parity.mjs scripts/test-expr-wiring.mjs scripts/test-script-editor.mjs` |
 | 9 Screener depth | done | `docs/evidence/screener-depth/` | `pytest tests/test_directory.py` + `node --test scripts/test-screener.mjs` |
 | 10 Drawing depth | done | `docs/evidence/drawing-depth/` | `node --test scripts/test-drawings.mjs` + headless pointer probe |
 
@@ -72,9 +72,12 @@ while you type. Firing is the false→true edge of the last **closed** bar, with
 per-bar `last_bar_at` guard and an optional cooldown; the forming bar is dropped
 so a delayed feed cannot fire mid-session. A drawn horizontal line's price label
 now opens an "Alert at …" sheet and stores `kind='drawing'`, reusing the crossing
-path. The old table is migrated in place. Deviations: indicator conditions read
-delayed cached history and can fire one bar late, delivery is in-app only, and
-only horizontal-line labels are alert sources.
+path. The old table is migrated in place. Later work added delivery channels: in-app
+is always on, email uses server SMTP settings, and webhooks post JSON to a per-alert
+URL. Every fire queues `alert_deliveries` rows with retries and a log, and the
+expression language gained `wma`, `stdev`, `sum`, `change`, `roc`, `bb_upper` and
+`bb_lower`. Deviations: indicator conditions read delayed cached history and can
+fire one bar late, and only horizontal-line labels are alert sources.
 
 Phase 7 builds the tester on the same candles and the same expression layer as
 alerts. `run_backtest` turns the entry and exit rules into boolean series once,
@@ -108,7 +111,19 @@ proven on values, not just booleans: 35 boolean rules must match bar for bar and
 deliberate `rma` drift passed every boolean comparison and only the numeric layer
 caught it. One UI lesson: the syntax sheet is 707 px of documentation and does
 not fit a popover, so it opens as a scrollable modal (523/523 px at desktop,
-stacked rows on a phone). Deviations: the rule box screens daily completed bars
+stacked rows on a phone). Later work upgraded the language to multi-line
+scripts: `name = expression` lines (newline or `;` separated, `//` and `#`
+comments) followed by one final condition, bounded at 2000 characters, 24
+statements, 16 variables and 24 nesting levels. Variables can hold numeric
+series or boolean comparisons; names cannot match a series or a function. The
+function set gained `if`, `nz`, `pow`, `sqrt`, `floor`, `ceil`, `round` and
+`sign` (sqrt of a negative and fractional powers of a negative are unknown,
+not errors), and parser errors now carry line and column. A shared script
+editor opens from every rule field: a multi-line textarea with line numbers,
+live validation and click-to-insert function and example snippets, while the
+server still re-validates on save or run. The request limit was raised from 400
+to 2000 characters across alerts, the screener and the backtester. Deviations:
+the rule box screens daily completed bars
 only and only the first 25 sorted rows, the JS evaluator is a parallel
 implementation kept in sync by a test rather than one compiled engine, and saved
 screens / filter DSL are left to Phase 9.

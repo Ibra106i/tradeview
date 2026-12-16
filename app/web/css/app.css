@@ -1614,6 +1614,55 @@ select.field option { background: #0c130e; color: var(--white); }
   .expr-help-row code { min-width: 0; }
 }
 
+/* Script editor modal */
+.modal.script-modal { max-height: min(90vh, 820px); display: flex; flex-direction: column; }
+.modal.script-modal .modal-head { flex: none; }
+.script-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 12px;
+  min-height: 0; flex: 1;
+}
+.script-editor {
+  display: flex; min-height: 240px; max-height: 52vh; overflow: hidden;
+  border: 1px solid var(--line-soft); border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.script-gutter {
+  flex: none; width: 34px; padding: 10px 6px; text-align: right;
+  font-family: var(--mono); font-size: 11px; line-height: 18px;
+  color: var(--muted-2); background: rgba(255, 255, 255, 0.03);
+  border-right: 1px solid var(--line-soft); overflow: hidden; user-select: none;
+}
+.script-gutter span { display: block; height: 18px; }
+.script-area {
+  flex: 1; min-width: 0; border: 0; outline: none; resize: none;
+  background: transparent; color: var(--white); padding: 10px 12px;
+  font-size: 12px; line-height: 18px; white-space: pre; overflow: auto; tab-size: 2;
+}
+.script-side { min-height: 0; max-height: 52vh; overflow: auto; padding-right: 2px; }
+.script-fns { display: flex; flex-direction: column; gap: 3px; }
+.script-fn, .script-ex {
+  text-align: left; background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line-soft); border-radius: 6px;
+  padding: 3px 6px; cursor: pointer; color: var(--white);
+}
+.script-fn code, .script-ex code {
+  font-family: var(--mono); font-size: 10px; white-space: pre-wrap; word-break: break-word;
+}
+.script-fn:hover, .script-ex:hover { border-color: rgba(216, 178, 90, 0.45); color: var(--gold-bright); }
+.script-status { min-height: 18px; margin-top: 9px; font-size: 11px; color: var(--muted); }
+.script-status.down { color: var(--down); }
+.script-status.up { color: var(--up, #3f9d72); }
+.script-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 10px; font-size: 10.5px;
+}
+.script-actions { display: flex; gap: 8px; }
+
+@media (max-width: 640px) {
+  .script-grid { grid-template-columns: 1fr; }
+  .script-side { max-height: 150px; }
+}
+
 .sc-rule {
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft);

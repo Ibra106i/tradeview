@@ -1,21 +1,24 @@
 """Small, safe expression language over OHLCV series.
 
-Phase 6 uses this to evaluate indicator alerts on the server, so the browser
-never has to be open. Phase 8 will share the same grammar with the screener
-and the backtester.
+Shared by alerts (Phase 6), the strategy tester (Phase 7), the screener
+(Phase 8) and the script editor. It evaluates one boolean condition per bar.
 
 This is deliberately **not** ``eval()``. A hand-written tokenizer plus a
 recursive-descent parser admit only:
 
 * series names: ``open high low close volume hl2 hlc3 ohlc4``
-* functions: ``sma ema rsi atr highest lowest abs min max cross_above cross_below``
+* functions: ``sma ema wma rsi atr highest lowest stdev sum change roc``
+  ``bb_upper bb_lower abs min max cross_above cross_below``
+  ``if nz pow sqrt floor ceil round sign``
 * arithmetic: ``+ - * /``
 * comparisons: ``> < >= <= == !=``
 * booleans: ``and or not``
+* scripts: ``name = expression`` lines followed by one final condition,
+  separated by newlines or ``;``; comments start with ``//`` or ``#``
 
 Everything in that list is a pure function of the bars passed in, so a stored
-expression cannot reach files, network or Python objects. Length, nesting depth
-and periods are bounded for the same reason.
+expression cannot reach files, network or Python objects. Length, statements,
+variables, nesting depth and periods are bounded for the same reason.
 """
 
 from __future__ import annotations
@@ -25,16 +28,23 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Sequence
 
-MAX_EXPRESSION_LENGTH = 400
+MAX_EXPRESSION_LENGTH = 2000
 MAX_DEPTH = 24
 MAX_PERIOD = 1000
+MAX_STATEMENTS = 24
+MAX_VARIABLES = 16
 SERIES_NAMES = ("open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4")
 FUNCTIONS = (
-    "sma", "ema", "rsi", "atr", "highest", "lowest",
+    "sma", "ema", "wma", "rsi", "atr", "highest", "lowest",
+    "stdev", "sum", "change", "roc", "bb_upper", "bb_lower",
     "abs", "min", "max", "cross_above", "cross_below",
+    "if", "nz", "pow", "sqrt", "floor", "ceil", "round", "sign",
 )
+KEYWORDS = ("and", "or", "not")
 
-_OPERATORS = (">=", "<=", "==", "!=", ">", "<", "+", "-", "*", "/", "(", ")", ",")
+_OPERATORS = (
+    ">=", "<=", "==", "!=", ">", "<", "+", "-", "*", "/", "(", ")", ",", "=",
+)
 
 
 class ExprError(ValueError):
@@ -56,13 +66,26 @@ class ConditionResult:
 
 
 # --------------------------------------------------------------------- tokenizer
-def _tokenize(source: str) -> list[tuple[str, Any]]:
-    tokens: list[tuple[str, Any]] = []
+def _tokenize(source: str) -> list[tuple[str, Any, int, int]]:
+    tokens: list[tuple[str, Any, int, int]] = []
     i, n = 0, len(source)
+    line, col = 1, 1
     while i < n:
         ch = source[i]
+        if ch == "\n":
+            tokens.append(("sep", "\n", line, col))
+            i += 1
+            line += 1
+            col = 1
+            continue
         if ch.isspace():
             i += 1
+            col += 1
+            continue
+        if ch == "#" or (ch == "/" and i + 1 < n and source[i + 1] == "/"):
+            while i < n and source[i] != "\n":
+                i += 1
+                col += 1
             continue
         if ch.isdigit() or (ch == "." and i + 1 < n and source[i + 1].isdigit()):
             j = i
@@ -73,27 +96,37 @@ def _tokenize(source: str) -> list[tuple[str, Any]]:
                         break
                     seen_dot = True
                 j += 1
+            raw = source[i:j]
             try:
-                tokens.append(("num", float(source[i:j])))
-            except ValueError as exc:  # pragma: no cover - guarded by the loop
-                raise ExprError(f"bad number {source[i:j]!r}") from exc
+                value = float(raw)
+            except ValueError as exc:
+                raise ExprError(f"bad number {raw!r} (line {line}, column {col})") from exc
+            tokens.append(("num", value, line, col))
+            col += j - i
             i = j
             continue
         if ch.isalpha() or ch == "_":
             j = i
             while j < n and (source[j].isalnum() or source[j] == "_"):
                 j += 1
-            tokens.append(("name", source[i:j].lower()))
+            tokens.append(("name", source[i:j].lower(), line, col))
+            col += j - i
             i = j
+            continue
+        if ch == ";":
+            tokens.append(("sep", ";", line, col))
+            i += 1
+            col += 1
             continue
         for op in _OPERATORS:
             if source.startswith(op, i):
-                tokens.append(("op", op))
+                tokens.append(("op", op, line, col))
                 i += len(op)
+                col += len(op)
                 break
         else:
-            raise ExprError(f"unexpected character {ch!r}")
-    tokens.append(("end", ""))
+            raise ExprError(f"unexpected character {ch!r} (line {line}, column {col})")
+    tokens.append(("end", "", line, col))
     return tokens
 
 
@@ -108,42 +141,93 @@ class _Parser:
         self.tokens = _tokenize(source)
         self.pos = 0
         self.depth = 0
+        self.names: set[str] = set()
 
     # -- token helpers
-    def peek(self) -> tuple[str, Any]:
+    def peek(self) -> tuple[str, Any, int, int]:
         return self.tokens[self.pos]
 
-    def take(self) -> tuple[str, Any]:
+    def take(self) -> tuple[str, Any, int, int]:
         token = self.tokens[self.pos]
         self.pos += 1
         return token
 
+    def error(self, message: str) -> ExprError:
+        _kind, _value, line, col = self.peek()
+        return ExprError(f"{message} (line {line}, column {col})")
+
     def accept_op(self, *ops: str) -> str | None:
-        kind, value = self.peek()
+        kind, value = self.peek()[0], self.peek()[1]
         if kind == "op" and value in ops:
             self.pos += 1
             return value
         return None
 
     def accept_name(self, *names: str) -> str | None:
-        kind, value = self.peek()
+        kind, value = self.peek()[0], self.peek()[1]
         if kind == "name" and value in names:
             self.pos += 1
             return value
         return None
 
     def expect_op(self, op: str) -> None:
-        kind, value = self.take()
+        kind, value, line, col = self.take()
         if kind != "op" or value != op:
-            raise ExprError(f"expected {op!r}")
+            raise ExprError(f"expected {op!r} (line {line}, column {col})")
 
     # -- grammar
     def parse(self) -> tuple:
-        node = self._or()
-        kind, value = self.peek()
-        if kind != "end":
-            raise ExprError(f"unexpected {value!r}")
-        return node
+        statements: list[tuple] = []
+        while True:
+            while self.peek()[0] == "sep":
+                self.take()
+            if self.peek()[0] == "end":
+                break
+            statements.append(self._statement())
+            kind = self.peek()[0]
+            if kind == "sep":
+                while self.peek()[0] == "sep":
+                    self.take()
+            elif kind != "end":
+                raise self.error(f"unexpected {self.peek()[1]!r}")
+        if not statements:
+            raise ExprError("expression is empty")
+        if len(statements) > MAX_STATEMENTS:
+            raise ExprError(f"script has more than {MAX_STATEMENTS} statements")
+        for statement in statements[:-1]:
+            if statement[0] != "assign":
+                raise ExprError(
+                    "only the last line can be a condition; assign earlier lines with name = expression"
+                )
+        final = statements[-1]
+        if final[0] == "assign":
+            raise ExprError("script must end with a condition, not an assignment")
+        if len(statements) == 1:
+            return final
+        return ("program", statements[:-1], final)
+
+    def _statement(self) -> tuple:
+        kind, value, line, col = self.peek()
+        if kind == "name":
+            nxt = self.tokens[self.pos + 1]
+            if nxt[0] == "op" and nxt[1] == "=":
+                self.take()  # name
+                self.take()  # '='
+                if value in KEYWORDS:
+                    raise ExprError(f"{value!r} is a keyword, not a variable name (line {line}, column {col})")
+                if value in SERIES_NAMES:
+                    raise ExprError(f"{value!r} is a series name, not a variable name (line {line}, column {col})")
+                if value in FUNCTIONS:
+                    raise ExprError(f"{value!r} is a function name, not a variable name (line {line}, column {col})")
+                if value in self.names:
+                    raise ExprError(f"variable {value!r} is already defined (line {line}, column {col})")
+                if len(self.names) >= MAX_VARIABLES:
+                    raise ExprError(f"script has more than {MAX_VARIABLES} variables")
+                self.names.add(value)
+                if self.peek()[0] in ("end", "sep"):
+                    raise self.error(f"expected an expression after {value!r} =")
+                return ("assign", value, self._or())
+        return self._or()
 
     def _enter(self) -> None:
         self.depth += 1
@@ -207,7 +291,7 @@ class _Parser:
         return self._primary()
 
     def _primary(self) -> tuple:
-        kind, value = self.take()
+        kind, value, line, col = self.take()
         if kind == "num":
             return ("num", float(value))
         if kind == "op" and value == "(":
@@ -219,8 +303,8 @@ class _Parser:
             self.expect_op(")")
             return node
         if kind == "name":
-            if value in ("and", "or", "not"):
-                raise ExprError(f"{value!r} is a keyword, not a value")
+            if value in KEYWORDS:
+                raise ExprError(f"{value!r} is a keyword, not a value (line {line}, column {col})")
             if self.accept_op("("):
                 args: list[tuple] = []
                 if not self.accept_op(")"):
@@ -230,7 +314,9 @@ class _Parser:
                     self.expect_op(")")
                 return ("call", value, args)
             return ("series", value)
-        raise ExprError(f"unexpected {value!r}")
+        if kind == "sep":
+            raise self.error("unexpected end of line")
+        raise ExprError(f"unexpected {value!r} (line {line}, column {col})")
 
 
 def parse(source: str) -> tuple:
@@ -252,6 +338,7 @@ class _Context:
         self.candles = candles
         self.n = len(candles)
         self._cache: dict[str, list[float | None]] = {}
+        self.variables: dict[str, tuple[str, list]] = {}
 
     def field(self, name: str) -> list[float | None]:
         if name in self._cache:
@@ -285,6 +372,17 @@ def _numeric(kind: str, values: list, label: str) -> list:
     return values
 
 
+def _constant(kind: str, values: list, label: str) -> float:
+    series = _numeric(kind, values, label)
+    known = [v for v in series if v is not None]
+    if not known:
+        raise ExprError(f"{label} needs a constant")
+    first = float(known[0])
+    if any(abs(v - first) > 1e-9 for v in known):
+        raise ExprError(f"{label} must be a constant")
+    return first
+
+
 def _period(kind: str, values: list, label: str) -> int:
     series = _numeric(kind, values, label)
     known = [v for v in series if v is not None]
@@ -299,6 +397,75 @@ def _period(kind: str, values: list, label: str) -> int:
     if not 1 <= period <= MAX_PERIOD:
         raise ExprError(f"{label} must be between 1 and {MAX_PERIOD}")
     return period
+
+
+def _wma(values: list[float | None], period: int) -> list[float | None]:
+    """Linearly weighted moving average: the newest bar has weight ``period``."""
+    n = len(values)
+    out: list[float | None] = [None] * n
+    weight_sum = period * (period + 1) / 2.0
+    for i in range(period - 1, n):
+        window = values[i - period + 1 : i + 1]
+        if any(v is None for v in window):
+            continue
+        total = 0.0
+        for weight, value in enumerate(window, start=1):
+            total += float(value) * weight
+        out[i] = total / weight_sum
+    return out
+
+
+def _stdev(values: list[float | None], period: int) -> list[float | None]:
+    """Population standard deviation over ``period`` bars (TradingView style)."""
+    n = len(values)
+    out: list[float | None] = [None] * n
+    for i in range(period - 1, n):
+        window = values[i - period + 1 : i + 1]
+        if any(v is None for v in window):
+            continue
+        numbers = [float(v) for v in window]
+        mean = sum(numbers) / period
+        variance = sum((value - mean) ** 2 for value in numbers) / period
+        out[i] = math.sqrt(variance)
+    return out
+
+
+def _rolling_sum(values: list[float | None], period: int) -> list[float | None]:
+    n = len(values)
+    out: list[float | None] = [None] * n
+    total = 0.0
+    count = 0
+    for i, v in enumerate(values):
+        if v is None:
+            continue
+        total += v
+        count += 1
+        if i >= period:
+            old = values[i - period]
+            if old is not None:
+                total -= old
+                count -= 1
+        if i >= period - 1 and count == period:
+            out[i] = total
+    return out
+
+
+def _change(
+    values: list[float | None], period: int, *, pct: bool
+) -> list[float | None]:
+    n = len(values)
+    out: list[float | None] = [None] * n
+    for i in range(period, n):
+        previous, current = values[i - period], values[i]
+        if previous is None or current is None:
+            continue
+        if pct:
+            if previous == 0:
+                continue
+            out[i] = (current - previous) / previous * 100.0
+        else:
+            out[i] = current - previous
+    return out
 
 
 def _rolling_mean(values: list[float | None], period: int) -> list[float | None]:
@@ -487,9 +654,15 @@ def _cross(left: list, right: list, n: int, *, up: bool) -> list[bool | None]:
 def _eval(node: tuple, ctx: _Context) -> tuple[str, list]:
     tag = node[0]
     n = ctx.n
+    if tag == "program":
+        for statement in node[1]:
+            ctx.variables[statement[1]] = _eval(statement[2], ctx)
+        return _eval(node[2], ctx)
     if tag == "num":
         return "num", [node[1]] * n
     if tag == "series":
+        if node[1] in ctx.variables:
+            return ctx.variables[node[1]]
         return "num", ctx.field(node[1])
     if tag == "neg":
         kind, values = _eval(node[1], ctx)
@@ -527,7 +700,7 @@ def _call(name: str, arg_nodes: list[tuple], ctx: _Context) -> tuple[str, list]:
     n = ctx.n
     args = [_eval(arg, ctx) for arg in arg_nodes]
 
-    if name in ("sma", "ema", "highest", "lowest", "rsi"):
+    if name in ("sma", "ema", "wma", "highest", "lowest", "stdev", "sum", "rsi"):
         if name == "rsi" and len(args) == 1:
             source = ("num", ctx.field("close"))
             period = _period(args[0][0], args[0][1], "rsi period")
@@ -541,9 +714,40 @@ def _call(name: str, arg_nodes: list[tuple], ctx: _Context) -> tuple[str, list]:
             return "num", _rolling_mean(values, period)
         if name == "ema":
             return "num", _ema(values, period)
+        if name == "wma":
+            return "num", _wma(values, period)
         if name == "rsi":
             return "num", _rsi(values, period)
+        if name == "stdev":
+            return "num", _stdev(values, period)
+        if name == "sum":
+            return "num", _rolling_sum(values, period)
         return "num", _rolling_extreme(values, period, hi=name == "highest")
+
+    if name in ("change", "roc"):
+        if len(args) != 2:
+            raise ExprError(f"{name} takes (series, period)")
+        values = _numeric(args[0][0], args[0][1], name)
+        period = _period(args[1][0], args[1][1], f"{name} period")
+        return "num", _change(values, period, pct=name == "roc")
+
+    if name in ("bb_upper", "bb_lower"):
+        if len(args) != 3:
+            raise ExprError(f"{name} takes (series, period, multiplier)")
+        values = _numeric(args[0][0], args[0][1], name)
+        period = _period(args[1][0], args[1][1], f"{name} period")
+        multiplier = _constant(args[2][0], args[2][1], f"{name} multiplier")
+        if multiplier <= 0:
+            raise ExprError(f"{name} multiplier must be greater than zero")
+        mean = _rolling_mean(values, period)
+        deviation = _stdev(values, period)
+        out: list[float | None] = [None] * n
+        for i in range(n):
+            m, d = mean[i], deviation[i]
+            if m is None or d is None:
+                continue
+            out[i] = m + multiplier * d if name == "bb_upper" else m - multiplier * d
+        return "num", out
 
     if name == "atr":
         if len(args) != 1:
@@ -574,12 +778,79 @@ def _call(name: str, arg_nodes: list[tuple], ctx: _Context) -> tuple[str, list]:
         right = _numeric(args[1][0], args[1][1], name)
         return "bool", _cross(left, right, n, up=name == "cross_above")
 
+    if name == "if":
+        if len(args) != 3:
+            raise ExprError("if takes (condition, when_true, when_false)")
+        cond_kind, cond = args[0]
+        if cond_kind != "bool":
+            raise ExprError("if condition must be a comparison")
+        true_values = _numeric(args[1][0], args[1][1], "if")
+        false_values = _numeric(args[2][0], args[2][1], "if")
+        out = [None] * n
+        for i in range(n):
+            c = cond[i]
+            if c is None:
+                continue
+            out[i] = true_values[i] if c else false_values[i]
+        return "num", out
+
+    if name == "nz":
+        if len(args) not in (1, 2):
+            raise ExprError("nz takes (value) or (value, fallback)")
+        values = _numeric(args[0][0], args[0][1], "nz")
+        if len(args) == 2:
+            fallback = _numeric(args[1][0], args[1][1], "nz")
+            return "num", [fallback[i] if v is None else v for i, v in enumerate(values)]
+        return "num", [0.0 if v is None else v for v in values]
+
+    if name in ("sqrt", "floor", "ceil", "round", "sign"):
+        if len(args) != 1:
+            raise ExprError(f"{name} takes 1 numeric argument")
+        values = _numeric(args[0][0], args[0][1], name)
+        out = [None] * n
+        for i, v in enumerate(values):
+            if v is None:
+                continue
+            if name == "sqrt":
+                if v < 0:
+                    continue
+                out[i] = math.sqrt(v)
+            elif name == "floor":
+                out[i] = float(math.floor(v))
+            elif name == "ceil":
+                out[i] = float(math.ceil(v))
+            elif name == "round":
+                out[i] = float(math.floor(v + 0.5))
+            else:
+                out[i] = 1.0 if v > 0 else (-1.0 if v < 0 else 0.0)
+        return "num", out
+
+    if name == "pow":
+        if len(args) != 2:
+            raise ExprError("pow takes (base, exponent)")
+        bases = _numeric(args[0][0], args[0][1], "pow")
+        exponents = _numeric(args[1][0], args[1][1], "pow")
+        out = [None] * n
+        for i in range(n):
+            a, b = bases[i], exponents[i]
+            if a is None or b is None:
+                continue
+            try:
+                result = math.pow(a, b)
+            except (ValueError, OverflowError):
+                continue
+            if math.isfinite(result):
+                out[i] = result
+        return "num", out
+
     raise ExprError(f"unknown function {name!r}")  # pragma: no cover
 
 
 def _probe(node: tuple) -> tuple | None:
     """First comparison operand, used to show the value that triggered."""
     tag = node[0]
+    if tag == "program":
+        return _probe(node[2])
     if tag == "cmp":
         return node[2]
     if tag in ("and", "or"):
@@ -691,6 +962,9 @@ __all__ = [
     "ConditionResult",
     "ExprError",
     "FUNCTIONS",
+    "MAX_EXPRESSION_LENGTH",
+    "MAX_STATEMENTS",
+    "MAX_VARIABLES",
     "SERIES_NAMES",
     "condition_label",
     "evaluate_condition",

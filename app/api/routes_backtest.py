@@ -27,8 +27,8 @@ Resolution = Literal["1m", "5m", "15m", "30m", "1h", "1d"]
 class BacktestIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=32)
     timeframe: Resolution = "1d"
-    entry: str = Field(min_length=1, max_length=400)
-    exit: str = Field(min_length=1, max_length=400)
+    entry: str = Field(min_length=1, max_length=2000)
+    exit: str = Field(min_length=1, max_length=2000)
     lookback_days: int = Field(default=730, ge=5, le=3650)
     initial_cash: float = Field(default=10_000.0, gt=0, le=100_000_000)
     position_pct: float = Field(default=100.0, gt=0, le=100)

@@ -163,3 +163,79 @@ def test_a_flat_symbol_still_produces_a_judgement(client):
     response = _post(client, symbols=["FLAT"], expression="close > sma(close, 5) + 1")
     assert response.status_code == 200
     assert response.json()["rows"][0]["match"] is False
+
+
+class CachedHistory(FakeHistory):
+    """Cached-only scan: only symbols in `cached` exist; no provider calls."""
+
+    def __init__(self, cached):
+        super().__init__({})
+        self.cached = cached
+
+    async def get_history(self, *args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("cached scan must not call get_history")
+
+    async def get_cached_history(self, symbol, timeframe, start, end, adjusted=True):
+        if symbol not in self.cached:
+            return None
+        return SimpleNamespace(
+            candles=self.cached[symbol], providers=("cache",), adjusted=True, stale=True
+        )
+
+
+def test_cached_only_scan_accepts_a_large_list(client):
+    now = _today()
+    cached = {}
+    for index in range(60):
+        closes = [100 + index + i for i in range(40)]
+        cached[f"S{index:03d}"] = series(f"S{index:03d}", closes, end=now)
+    history = CachedHistory(cached)
+    client.app.state.history_service = history
+
+    # 51+ symbols are rejected without cached_only...
+    symbols = list(cached)
+    assert _post(client, symbols=symbols, expression="close > sma(close, 5)").status_code == 422
+
+    # ...and accepted in cached-only mode, with no provider calls.
+    response = _post(
+        client,
+        symbols=symbols,
+        expression="close > sma(close, 5)",
+        cached_only=True,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cached_only"] is True
+    assert body["requested"] == 60
+    assert body["evaluated"] == 60
+    assert len(body["matched"]) == 60
+    # Large scans return matched rows only, keeping the response small.
+    assert len(body["rows"]) == 60
+
+
+def test_cached_scan_reports_uncached_symbols_without_failing(client):
+    now = _today()
+    rising = series("RISING", [100 + i for i in range(40)], end=now)
+    history = CachedHistory({"RISING": rising})
+    client.app.state.history_service = history
+
+    response = _post(
+        client,
+        symbols=["RISING", "MISSING"],
+        expression="close > sma(close, 5)",
+        cached_only=True,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["requested"] == 2
+    assert body["evaluated"] == 1
+    assert body["matched"] == ["RISING"]
+    assert body["errors"] == {"not_cached": 1}
+    assert {row["symbol"]: row["error"] for row in body["rows"]}["MISSING"] == "not_cached"
+
+
+def test_market_scan_requires_cached_only(client):
+    response = _post(client, market="US", expression="close > 1")
+    assert response.status_code == 422
+    empty = _post(client, expression="close > 1")
+    assert empty.status_code == 422

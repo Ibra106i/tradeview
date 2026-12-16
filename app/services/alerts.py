@@ -110,12 +110,14 @@ class AlertService:
         quotes: QuoteService,
         *,
         history: Any | None = None,
+        delivery: Any | None = None,
         clock: Callable[[], datetime] = utc_now,
         recheck_seconds: float = 0.0,
     ):
         self.store = store
         self.quotes = quotes
         self.history = history
+        self.delivery = delivery
         self._clock = clock
         self._lock = asyncio.Lock()
         # Expression alerts are bar-driven; this stops a 15 s poll from reading
@@ -124,29 +126,51 @@ class AlertService:
         self._scan_at: dict[tuple[str, str], datetime] = {}
 
     async def evaluate(self) -> list[dict[str, Any]]:
-        """Check every active alert once and return the events that fired."""
+        """Check every active alert once and return the events that fired.
+
+        Pending email/webhook deliveries are attempted on the same pass, even
+        when no alert fired this time, so a retry does not wait for a new fire.
+        """
         async with self._lock:
+            fired: list[dict[str, Any]] = []
             alerts = self.store.active()
-            if not alerts:
-                return []
+            if alerts:
+                now = self._clock()
+                live: list[dict[str, Any]] = []
+                expired: list[int] = []
+                for alert in alerts:
+                    if _expired(alert, now):
+                        expired.append(int(alert["id"]))
+                    else:
+                        live.append(alert)
+                if expired:
+                    self.store.set_active(expired, False)
+                if live:
+                    price_alerts = [a for a in live if _is_price_alert(a)]
+                    expression_alerts = [a for a in live if not _is_price_alert(a)]
+                    fired = await self._evaluate_prices(price_alerts)
+                    fired.extend(await self._evaluate_expressions(expression_alerts, now))
 
-            now = self._clock()
-            live: list[dict[str, Any]] = []
-            expired: list[int] = []
-            for alert in alerts:
-                if _expired(alert, now):
-                    expired.append(int(alert["id"]))
-                else:
-                    live.append(alert)
-            if expired:
-                self.store.set_active(expired, False)
-            if not live:
-                return []
+            if self.delivery is not None:
+                await self.delivery.process_pending()
+                for item in fired:
+                    event_id = item.get("event_id")
+                    if event_id:
+                        rows = self.store.event_deliveries(int(event_id))
+                        item["delivered"] = bool(rows) and all(
+                            row.get("status") == "delivered" for row in rows
+                        )
+                        item["deliveries"] = [
+                            {
+                                "channel": row.get("channel"),
+                                "status": row.get("status"),
+                                "target": row.get("target"),
+                                "attempts": row.get("attempts"),
+                                "last_error": row.get("last_error"),
+                            }
+                            for row in rows
+                        ]
 
-            price_alerts = [a for a in live if _is_price_alert(a)]
-            expression_alerts = [a for a in live if not _is_price_alert(a)]
-            fired = await self._evaluate_prices(price_alerts)
-            fired.extend(await self._evaluate_expressions(expression_alerts, now))
             if fired:
                 log.info(
                     "alerts fired: %s", ", ".join(str(item["alert_id"]) for item in fired)
@@ -192,7 +216,9 @@ class AlertService:
                         "fired_at": updated.get("fired_at"),
                         "name": alert.get("name"),
                         "message": alert.get("message"),
-                        "delivered": False,
+                        "channels": updated.get("channels") or ["in_app"],
+                        "delivered": bool(updated.get("delivered")),
+                        "event_id": updated.get("event_id"),
                         "auto_deactivated": bool(updated.get("auto_deactivate"))
                         and not bool(updated.get("active")),
                     }
@@ -268,7 +294,9 @@ class AlertService:
                         "bar_at": bar_key,
                         "name": alert.get("name"),
                         "message": alert.get("message"),
-                        "delivered": False,
+                        "channels": updated.get("channels") or ["in_app"],
+                        "delivered": bool(updated.get("delivered")),
+                        "event_id": updated.get("event_id"),
                         "auto_deactivated": bool(updated.get("auto_deactivate"))
                         and not bool(updated.get("active")),
                     }

@@ -79,9 +79,15 @@ export function persist() {
    once. The first read migrates the old `symbol|tf|adj` keys in place. */
 const DRAWINGS_STORE = 'drawings.v2';
 const LEGACY_DRAWINGS_STORE = 'drawings';
+const hydratedSeries = new Set();
+const drawingsTimers = new Map();
 
 function seriesKey(symbol = state.symbol) {
   return `${symbol}|${state.adjust ? 'adj' : 'raw'}`;
+}
+
+function adjustKey() {
+  return state.adjust ? 'adj' : 'raw';
 }
 
 function readStore() {
@@ -108,6 +114,73 @@ export function saveDrawings(list, symbol = state.symbol, tf = state.tf) {
   if (next.length === 0) delete all[key];
   else all[key] = next;
   saveStorage(DRAWINGS_STORE, all);
+  scheduleDrawingsSync(symbol, adjustKey());
+}
+
+function pushSeries(symbol, adjust) {
+  const key = `${symbol}|${adjust}`;
+  const all = readStore();
+  return api.putDrawings(symbol, adjust, normalizeDrawingList(all[key] || []));
+}
+
+/** Coalesce a burst of edits into one PUT per symbol. */
+function scheduleDrawingsSync(symbol, adjust) {
+  const key = `${symbol}|${adjust}`;
+  clearTimeout(drawingsTimers.get(key));
+  drawingsTimers.set(key, setTimeout(() => {
+    drawingsTimers.delete(key);
+    pushSeries(symbol, adjust).catch(() => { /* localStorage stays the fallback */ });
+  }, 600));
+}
+
+/** Push the local list for one symbol now (used after Clear all). */
+export function pushDrawings(symbol = state.symbol) {
+  const adjust = adjustKey();
+  clearTimeout(drawingsTimers.get(`${symbol}|${adjust}`));
+  drawingsTimers.delete(`${symbol}|${adjust}`);
+  return pushSeries(symbol, adjust);
+}
+
+/** Load the profile copy once per symbol and adjust mode.
+ *
+ * First contact: the server has no set yet, so the local list is uploaded.
+ * Later contacts: the server list replaces the local one and the chart view
+ * for `tf` is returned so the caller can repaint. Errors leave the local copy
+ * in place and allow a retry on the next chart load. */
+export async function hydrateDrawings(symbol = state.symbol, tf = state.tf) {
+  const key = seriesKey(symbol);
+  if (hydratedSeries.has(key)) return null;
+  hydratedSeries.add(key);
+  const adjust = adjustKey();
+  try {
+    const res = await api.drawings(symbol, adjust);
+    const all = readStore();
+    if (res.initialized) {
+      const list = normalizeDrawingList(res.drawings || []);
+      if (list.length) all[key] = list;
+      else delete all[key];
+      saveStorage(DRAWINGS_STORE, all);
+      return scopedDrawings(list, tf);
+    }
+    await pushSeries(symbol, adjust);
+    return null;
+  } catch {
+    hydratedSeries.delete(key);
+    return null;
+  }
+}
+
+function flushPendingDrawings() {
+  for (const [key, timer] of drawingsTimers) {
+    clearTimeout(timer);
+    const [symbol, adjust] = key.split('|');
+    pushSeries(symbol, adjust).catch(() => {});
+  }
+  drawingsTimers.clear();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushPendingDrawings);
 }
 
 /** Every drawing for a symbol, across timeframes. */
@@ -143,6 +216,8 @@ export function mapAlert(row) {
     active: !!row.active,
     autoDeactivate: !!row.auto_deactivate,
     expiresAt: row.expires_at,
+    channels: Array.isArray(row.channels) && row.channels.length ? row.channels : ['in_app'],
+    webhookUrl: row.webhook_url || '',
   };
 }
 
@@ -164,6 +239,8 @@ export async function addAlert(alert) {
     name: alert.note || undefined,
     expiration: alert.expiration || undefined,
   };
+  if (Array.isArray(alert.channels) && alert.channels.length) body.channels = alert.channels;
+  if (alert.webhookUrl) body.webhook_url = alert.webhookUrl;
   if (expressionKind) body.expression = String(alert.expression || '').trim();
   else body.price = Number(alert.target);
   if (alert.autoDeactivate !== undefined) body.auto_deactivate = alert.autoDeactivate;

@@ -12,6 +12,7 @@ import { EXPRESSION_DOCS, ruleError } from './expr.js';
 
 export function expressionHelpHTML() {
   const { series, functions, operators, examples } = EXPRESSION_DOCS;
+  const scripts = EXPRESSION_DOCS.scripts || [];
   return `
     <div class="expr-help-body">
       <div class="expr-help-sec">
@@ -32,13 +33,17 @@ export function expressionHelpHTML() {
         <div class="expr-help-label">Operators</div>
         ${operators.map((line) => `<div class="expr-help-op">${esc(line)}</div>`).join('')}
       </div>
+      ${scripts.length ? `<div class="expr-help-sec">
+        <div class="expr-help-label">Scripts</div>
+        ${scripts.map((line) => `<div class="expr-help-op">${esc(line)}</div>`).join('')}
+      </div>` : ''}
       <div class="expr-help-sec">
         <div class="expr-help-label">Examples — click to use</div>
         <div class="expr-help-pills">
           ${examples.map((example) => `<button type="button" class="expr-help-ex" data-example="${esc(example)}">${esc(example)}</button>`).join('')}
         </div>
       </div>
-      <div class="expr-help-foot">Checked here as you type; the server re-validates and is the only judge. Bars are completed ones — a forming bar is never judged.</div>
+      <div class="expr-help-foot">Checked here as you type; the server re-validates and is the only judge. Bars are completed ones — a forming bar is never judged. Use the expand button next to a rule for the full script editor.</div>
     </div>`;
 }
 

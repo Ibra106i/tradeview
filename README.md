@@ -174,7 +174,7 @@ clients with **25 TradingView-compatible tool names** plus eight simulated paper
 tools, `list_markets` and `run_indicator` — 35 tools in total. It proxies the
 running API at `TRADEVIEW_BASE_URL` (`http://127.0.0.1:8000` by default); start
 the terminal first. Market data is delayed, paper trading is simulated, and
-alert delivery is in-app only. The 13 TradingView capabilities with no local
+alerts can deliver in-app, by email (server SMTP) or by webhook. The 13 TradingView capabilities with no local
 source return an honest `not_supported` answer instead of invented data.
 
 ```bash
@@ -381,8 +381,10 @@ routes, calendars and the breaker lifecycle (open → fallback → half-open →
 - Quotes are **delayed** free data and every surface says so.
 - Intraday depth is provider-limited; charts show `partial coverage` when a range
   is not fully cached.
-- Alerts are stored and evaluated on the server, so they fire with no tab open;
-  delivery is in-app only. Drawings still live in the browser (localStorage).
+- Alerts are stored and evaluated on the server, so they fire with no tab open.
+  Delivery channels are in-app, email (SMTP settings on the server) and webhook
+  (URL per alert), with a delivery log and retries. Drawings sync to the profile
+  database and stay cached in the browser (localStorage).
 - Paper trading is a **simulation over delayed quotes**. It never contacts a
   broker, needs no keys, and its fills are the last delayed price plus 5 bps of
   modelled slippage — not real executions. Nothing in Tradeview is investment

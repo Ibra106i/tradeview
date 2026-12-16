@@ -9,6 +9,7 @@ import { api } from './api.js';
 import { aggregateCandles } from './indicators.js';
 import {
   state, set, persist, getDrawings, saveDrawings, clearAllDrawings,
+  hydrateDrawings, pushDrawings,
   addAlert as storeAddAlert, removeAlert as storeRemoveAlert, alertsFor,
   loadAlerts, migrateLocalAlerts, clearAlerts as storeClearAlerts,
   previewAlert as storePreviewAlert,
@@ -729,6 +730,13 @@ async function loadPane(index, { fit = true } = {}) {
     // A timeframe or symbol change loads a different drawing view, so the
     // history controls must reflect that view rather than the previous one.
     if (index === state.activePane) syncDrawButtons();
+    // Pull the profile copy once per symbol/adjust mode; repaint if it differs.
+    hydrateDrawings(symbol, tf).then((view) => {
+      if (!view || seq !== paneSeq[index] || controller.signal.aborted) return;
+      instance.setDrawings(view);
+      if (index === state.activePane) syncDrawButtons();
+      instance.dirty = true;
+    });
     paneLoaded[index] = true;
     clearPaneOverlays(index);
     if (!active) return;
@@ -1398,7 +1406,7 @@ function rightAlertsHTML() {
         <div class="alert-cond">${a.triggeredAt ? `Triggered ${timeAgo(a.triggeredAt)} at ${fmtQuote(a.triggerPrice, ccy)}` : esc(a.note || 'Waiting')}</div></div>
         <button class="alert-del" data-del="${esc(a.id)}" aria-label="Delete">${icon('trash')}</button></div>`).join('') : '<div class="empty" style="padding:16px 0">No alerts for this symbol yet.</div>'}
     </div>
-    <div class="form-note" style="margin-top:12px">Alerts run on the Tradeview server; delivery is in-app only and uses delayed quotes.</div>`;
+    <div class="form-note" style="margin-top:12px">Alerts run on the Tradeview server and use delayed quotes. Pick email or webhook delivery on the Alerts page.</div>`;
 }
 
 function bindRightAlerts() {
@@ -1898,6 +1906,7 @@ function clearDrawings() {
   clearAllDrawings();
   paneHistory.clear();
   chart.setDrawings([]);
+  pushDrawings(state.symbol).catch(() => {});
   syncDrawButtons();
 }
 

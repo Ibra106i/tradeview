@@ -17,6 +17,7 @@ from app.services.expr import (
     ExprError,
     condition_label,
     evaluate_condition,
+    evaluate_series,
     parse,
     validate_expression,
 )
@@ -171,8 +172,8 @@ def test_invalid_expressions_are_rejected(source):
 
 
 def test_expression_length_is_bounded():
-    source = "close > 1" + " and close > 1" * 60
-    assert len(source) > 400
+    source = "close > 1" + " and close > 1" * 200
+    assert len(source) > 2000
     with pytest.raises(ExprError, match="longer than"):
         validate_expression(source)
 
@@ -191,6 +192,8 @@ def test_valid_expressions_pass_validation():
         "close > 100 and rsi(14) < 70",
         "atr(14) > 1.5",
         "volume > sma(volume, 20) * 2",
+        "close > bb_upper(close, 20, 2) and roc(close, 10) > 0",
+        "change(wma(close, 5), 2) < sum(stdev(close, 10), 1)",
         "hl2 > ohlc4",
         "close > 1 or (volume > 100 and not (close > 2))",
     ]:
@@ -201,3 +204,126 @@ def test_parse_returns_a_tree_and_labels_never_raise():
     assert parse("close > 1")[0] == "cmp"
     assert condition_label("close > 1") == "close > 1"
     assert condition_label("close >") == "close >"
+
+
+def test_wma_weights_the_newest_bar_most():
+    # closes 1..5, period 3 at the last bar: (3*1 + 4*2 + 5*3) / 6 = 26/6
+    result = evaluate_condition("wma(close, 3) < close", bars([1, 2, 3, 4, 5]))
+    assert result.value == pytest.approx((3 * 1 + 4 * 2 + 5 * 3) / 6)
+
+
+def test_stdev_and_sum_and_change_and_roc():
+    candles = bars([10, 12, 14, 16], volumes=[100, 200, 300, 400])
+    stdev = evaluate_condition("stdev(close, 4) > 0", candles)
+    assert stdev.value == pytest.approx(((3 ** 2 + 1 + 1 + 3 ** 2) / 4) ** 0.5)
+    total = evaluate_condition("sum(volume, 3) > 0", candles)
+    assert total.value == pytest.approx(900.0)
+    change = evaluate_condition("change(close, 2) > 0", candles)
+    assert change.value == pytest.approx(4.0)
+    roc = evaluate_condition("roc(close, 2) > 0", candles)
+    assert roc.value == pytest.approx((16 - 12) / 12 * 100)
+
+
+def test_bollinger_bands_use_sma_plus_minus_multiplier_stdev():
+    candles = bars([10, 12, 14, 16])
+    mean = 13.0
+    sd = ((9 + 1 + 1 + 9) / 4) ** 0.5
+    upper = evaluate_condition("bb_upper(close, 4, 2) > 0", candles)
+    lower = evaluate_condition("bb_lower(close, 4, 2) > 0", candles)
+    assert upper.value == pytest.approx(mean + 2 * sd)
+    assert lower.value == pytest.approx(mean - 2 * sd)
+
+
+def test_new_functions_reject_bad_arguments():
+    for source in [
+        "wma(close) > 0",
+        "stdev(close, 0) > 0",
+        "sum(close) > 0",
+        "change(close) > 0",
+        "roc(close, 0) > 0",
+        "bb_upper(close, 20) > 0",
+        "bb_upper(close, 20, 0) > 0",
+        "bb_lower(close, 20, close) > 0",
+    ]:
+        with pytest.raises(ExprError):
+            validate_expression(source)
+
+
+def test_scripts_assign_series_and_match_the_inline_form():
+    candles = bars([10, 11, 12, 11, 13, 14, 13, 15])
+    script = "fast = sma(close, 2)\nslow = sma(close, 4)\ncross_above(fast, slow)"
+    inline = "cross_above(sma(close, 2), sma(close, 4))"
+    result = evaluate_condition(script, candles)
+    direct = evaluate_condition(inline, candles)
+    assert (result.latest, result.fires) == (direct.latest, direct.fires)
+    assert evaluate_series(script, candles) == evaluate_series(inline, candles)
+
+
+def test_script_comments_semicolons_and_boolean_variables():
+    candles = bars([1, 2, 6])
+    source = "// rising close\n# up = close > 5; volume > 100\nup = close > 5\nup and volume > 100"
+    result = evaluate_condition(source, candles)
+    assert result.latest is True
+    assert result.fires is True
+    inline = "up = close > 5; up and volume > 100"
+    assert evaluate_condition(inline, candles).latest is True
+
+
+def test_script_validation_rejects_bad_programs():
+    for source in [
+        "x = close",
+        "x = \nclose > 0",
+        "close = 1 > 0",
+        "sma = 1\nclose > 0",
+        "and = 1\nclose > 0",
+        "x = 1\nx = 2\nclose > x",
+        "x = close > 0\nx > 0",
+        "close > 0; close > 1",
+    ]:
+        with pytest.raises(ExprError):
+            validate_expression(source)
+
+
+def test_script_statement_and_variable_bounds():
+    many = "\n".join(f"v{i} = close + {i}" for i in range(30)) + "\nclose > 0"
+    with pytest.raises(ExprError, match="more than"):
+        validate_expression(many)
+    variables = "\n".join(f"v{i} = close" for i in range(20)) + "\nclose > 0"
+    with pytest.raises(ExprError, match="more than"):
+        validate_expression(variables)
+
+
+def test_conditional_if_and_nz_fill_unknowns():
+    candles = bars([10, 20, 30])
+    chosen = evaluate_condition("if(close > 15, close, 0) > 25", candles)
+    assert chosen.latest is True
+    filled = evaluate_condition("nz(sma(close, 5), 1) > 0", candles)
+    assert filled.latest is True and filled.value == pytest.approx(1.0)
+    default_zero = evaluate_condition("nz(sma(close, 5)) > 0", candles)
+    assert default_zero.latest is False
+
+
+def test_math_helpers_and_their_unknown_cases():
+    candles = bars([4, 9, 16])
+    assert evaluate_condition("sqrt(close) > 3", candles).value == pytest.approx(4.0)
+    assert evaluate_condition("pow(close, 2) > 200", candles).value == pytest.approx(256.0)
+    assert evaluate_condition("floor(close / 2) > 7", candles).value == pytest.approx(8.0)
+    assert evaluate_condition("ceil(close / 2) > 7", candles).value == pytest.approx(8.0)
+    assert evaluate_condition("round(close / 2) > 7", candles).value == pytest.approx(8.0)
+    assert evaluate_condition("sign(close - 9) < 0", candles).value == pytest.approx(1.0)
+    assert evaluate_condition("sqrt(0 - close) > 0", candles).latest is None
+    assert evaluate_condition("pow(0 - close, 0.5) > 0", candles).latest is None
+
+
+def test_script_and_math_functions_reject_bad_arguments():
+    for source in [
+        "if(close, close, 0) > 0",
+        "if(close > 0, close) > 0",
+        "nz() > 0",
+        "nz(close, 1, 2) > 0",
+        "pow(close) > 0",
+        "sqrt(close, 2) > 0",
+        "round() > 0",
+    ]:
+        with pytest.raises(ExprError):
+            validate_expression(source)

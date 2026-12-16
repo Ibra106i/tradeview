@@ -8,6 +8,7 @@ import { toast, confirmDialog, promptDialog, openPopover, closePopover } from '.
 import { ALERT_PRESETS, alertCondition, alertKindLabel, prettifyExpression } from './alerts.js';
 import { ruleError } from './expr.js';
 import { attachRuleInput, openExpressionHelp } from './expr-ui.js';
+import { openScriptEditor } from './script-editor.js';
 import { FILTER_EXAMPLES, matchesFilter, parseFilter } from './screener-filter.js';
 import {
   DEFAULT_COLUMNS, SCREENER_COLUMNS, normalizeColumns, parseScreens, removeScreen,
@@ -266,12 +267,13 @@ export async function renderScreener(el, ctx) {
         <div class="form-note" id="scFilterNote" aria-live="polite"></div>
         <div class="sc-rule">
           <div class="rule-field">
-            <input class="field mono" id="scRule" maxlength="400" spellcheck="false" placeholder="Rule over daily bars: close > sma(close, 50) and rsi(close, 14) < 70">
+            <input class="field mono" id="scRule" maxlength="2000" spellcheck="false" placeholder="Rule over daily bars: close > sma(close, 50) and rsi(close, 14) < 70">
+            <button type="button" class="btn btn-sm btn-ghost" id="scRuleEditor" aria-label="Open script editor" title="Open script editor">${icon('expand')}</button>
             <button type="button" class="btn btn-sm btn-ghost" id="scRuleHelp" aria-label="Rule syntax">${icon('help')}</button>
           </div>
           <button class="btn btn-sm btn-gold" id="scApplyRule">${icon('filter')} Apply rule</button>
           <button class="btn btn-sm" id="scClearRule" hidden>${icon('x')} Clear</button>
-          <div class="form-note" id="scRuleNote" aria-live="polite">The rule runs on the server over completed daily bars for the first 25 rows in the current sort.</div>
+          <div class="form-note" id="scRuleNote" aria-live="polite">The rule runs on the server over completed daily bars for every row left by the filters. Lists over 50 symbols use cached bars only.</div>
         </div>
       </div>
     </div>
@@ -287,7 +289,7 @@ export async function renderScreener(el, ctx) {
   let rule = { expression: '', matches: null, evaluated: 0, requested: 0 };
   const ruleInput = $('#scRule');
   const localRule = attachRuleInput(ruleInput, $('#scRuleNote'), {
-    hint: 'The rule runs on the server over completed daily bars for the first 25 rows in the current sort.',
+    hint: 'The rule runs on the server over completed daily bars for every row left by the filters. Lists over 50 symbols use cached bars only.',
   });
 
   const parsedFilter = () => parseFilter(controls.filter);
@@ -620,6 +622,18 @@ export async function renderScreener(el, ctx) {
       },
     });
   });
+  $('#scRuleEditor').addEventListener('click', () => {
+    openScriptEditor({
+      title: 'Screener rule',
+      value: ruleInput.value,
+      onApply(text) {
+        ruleInput.value = text;
+        ruleInput.dispatchEvent(new Event('input'));
+        localRule.check(false);
+        ruleInput.focus();
+      },
+    });
+  });
 
   ruleInput.addEventListener('input', () => {
     // Do not clobber a syntax error with this hint; the note is shared.
@@ -635,17 +649,22 @@ export async function renderScreener(el, ctx) {
       return;
     }
     const expression = ruleInput.value.trim();
-    const candidates = filtered().slice(0, 25).map((row) => row.symbol);
+    const candidates = filtered().map((row) => row.symbol);
     if (!candidates.length) {
       toast({ title: 'Nothing to screen', message: 'The filters left no rows.', type: 'error' });
       return;
     }
+    const cachedOnly = candidates.length > 50;
+    const body = { expression, timeframe: '1d', cached_only: cachedOnly };
+    // An unfiltered venue asks the server to walk its directory directly.
+    if (cachedOnly && candidates.length === rows.length) body.market = active;
+    else body.symbols = candidates;
     const button = $('#scApplyRule');
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
     button.innerHTML = '<span class="spinner" style="width:13px;height:13px"></span> Screening';
     try {
-      const result = await ctx.api.screen({ symbols: candidates, expression, timeframe: '1d' });
+      const result = await ctx.api.screen(body);
       rule = {
         expression: result.expression,
         matches: new Set(result.matched),
@@ -654,9 +673,13 @@ export async function renderScreener(el, ctx) {
       };
       $('#scClearRule').hidden = false;
       const skipped = result.requested - result.evaluated;
+      const notCached = result.errors?.not_cached || 0;
+      const skipText = notCached && notCached === skipped
+        ? `${skipped} skipped (no cached history)`
+        : (skipped ? `${skipped} skipped (no history or provider error)` : '');
       $('#scRuleNote').textContent = `${result.matched.length} of ${result.evaluated} evaluated rows match`
-        + (skipped ? ` · ${skipped} skipped (no history or provider error)` : '')
-        + ' · daily, completed bars';
+        + (skipText ? ` · ${skipText}` : '')
+        + (result.cached_only ? ' · cached daily bars' : ' · daily, completed bars');
       paint();
       toast({
         title: `${result.matched.length} match${result.matched.length === 1 ? '' : 'es'}`,
@@ -765,7 +788,7 @@ export async function renderAlerts(el, ctx) {
     <div class="page-head">
       <div>
         <div class="page-title">Price <span>alerts</span></div>
-        <div class="page-sub">Levels and indicator conditions · evaluated on the server · in-app delivery · survives a closed tab</div>
+        <div class="page-sub">Levels and indicator conditions · evaluated on the server · in-app, email or webhook delivery · survives a closed tab</div>
       </div>
     </div>
     <div class="alerts-page-grid">
@@ -802,7 +825,8 @@ export async function renderAlerts(el, ctx) {
               </label>
               <label>Expression
                 <div class="rule-field">
-                  <input class="field mono" id="alExpr" spellcheck="false" maxlength="400" placeholder="rsi(close, 14) < 30">
+                  <input class="field mono" id="alExpr" spellcheck="false" maxlength="2000" placeholder="rsi(close, 14) < 30">
+                  <button type="button" class="btn btn-sm btn-ghost" id="alExprEditor" aria-label="Open script editor" title="Open script editor">${icon('expand')}</button>
                   <button type="button" class="btn btn-sm btn-ghost" id="alExprHelp" aria-label="Rule syntax">${icon('help')}</button>
                 </div>
               </label>
@@ -822,17 +846,32 @@ export async function renderAlerts(el, ctx) {
                 <input class="field mono" id="alCooldown" type="number" min="0" max="86400" step="60" value="0">
               </label>
             </div>
+            <div style="grid-column:1/-1">
+              <div class="form-note" style="margin-bottom:4px">Delivery channels</div>
+              <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px">
+                <label style="display:flex;align-items:center;gap:5px"><input type="checkbox" id="alChanInApp" checked> In-app</label>
+                <label style="display:flex;align-items:center;gap:5px"><input type="checkbox" id="alChanEmail"> Email <span class="muted" id="alEmailNote" style="font-size:10px"></span></label>
+                <label style="display:flex;align-items:center;gap:5px"><input type="checkbox" id="alChanWebhook"> Webhook</label>
+              </div>
+              <label id="alWebhookWrap" style="display:none;margin-top:6px">Webhook URL
+                <input class="field mono" id="alWebhookUrl" type="url" placeholder="https://example.com/hook" maxlength="500" spellcheck="false">
+              </label>
+            </div>
             <label>Note (optional, also the list label)
               <input class="field" id="alNote" maxlength="80" placeholder="e.g. breakout retest">
             </label>
             <button class="btn btn-gold" type="submit">${icon('bell')} Create alert</button>
-            <div class="form-note">Indicator alerts read cached history and judge the last <b>closed</b> bar, so they fire on the bar after the condition becomes true. Delivery is in-app only: no email, push or webhook.</div>
+            <div class="form-note">Indicator alerts read cached history and judge the last <b>closed</b> bar, so they fire on the bar after the condition becomes true. Email needs SMTP settings on the server; webhook sends a JSON POST to your URL with retries.</div>
           </form>
         </div>
       </div>
       <div class="card">
         <div class="card-head"><div class="card-title">Your alerts</div><span class="muted" style="font-size:10px" id="alCount"></span></div>
         <div class="card-body" id="alList"></div>
+      </div>
+      <div class="card" style="grid-column:1/-1">
+        <div class="card-head"><div class="card-title">Delivery log</div><button class="btn btn-sm btn-ghost" id="alRetryFailed" type="button">Retry failed</button></div>
+        <div class="card-body" id="alDeliveries"><div class="muted" style="font-size:11px">Loading delivery log…</div></div>
       </div>
     </div>`;
 
@@ -852,8 +891,49 @@ export async function renderAlerts(el, ctx) {
     exprFields.style.display = expressionKind() ? 'contents' : 'none';
   };
 
+  const chanInApp = $('#alChanInApp');
+  const chanEmail = $('#alChanEmail');
+  const chanWebhook = $('#alChanWebhook');
+  const webhookWrap = $('#alWebhookWrap');
+  const webhookInput = $('#alWebhookUrl');
+  const syncChannels = () => {
+    webhookWrap.style.display = chanWebhook.checked ? '' : 'none';
+    if (!chanInApp.checked && !chanEmail.checked && !chanWebhook.checked) chanInApp.checked = true;
+  };
+  [chanInApp, chanEmail, chanWebhook].forEach((box) => box.addEventListener('change', syncChannels));
+  const selectedChannels = () => [
+    chanInApp.checked ? 'in_app' : null,
+    chanEmail.checked ? 'email' : null,
+    chanWebhook.checked ? 'webhook' : null,
+  ].filter(Boolean);
+  const deliveryFields = () => {
+    const channels = selectedChannels();
+    if (channels.includes('webhook')) {
+      const url = webhookInput.value.trim();
+      if (!/^https?:\/\//i.test(url)) {
+        toast({ title: 'Enter a webhook URL', message: 'It must start with http:// or https://', type: 'error' });
+        return null;
+      }
+      return { channels, webhookUrl: url };
+    }
+    return { channels };
+  };
+  (async () => {
+    try {
+      const info = await ctx.api.alertChannels();
+      const email = (info.channels || []).find((item) => item.channel === 'email');
+      if (email && !email.available) {
+        chanEmail.disabled = true;
+        $('#alEmailNote').textContent = '(not configured on server)';
+      } else {
+        $('#alEmailNote').textContent = '(server SMTP)';
+      }
+    } catch { /* the form still works with in-app and webhook */ }
+  })();
+  syncChannels();
+
   const localRule = attachRuleInput(exprInput, $('#alExprLocal'), {
-    hint: 'Functions: sma, ema, rsi, atr, highest, lowest, cross_above, cross_below',
+    hint: 'Functions: sma, ema, wma, rsi, atr, highest, lowest, stdev, sum, change, roc, bb_upper, bb_lower, if, nz, cross_above, cross_below — or a multi-line script',
   });
   $('#alExprHelp').addEventListener('click', (event) => {
     openExpressionHelp(event.currentTarget, {
@@ -861,6 +941,18 @@ export async function renderAlerts(el, ctx) {
         exprInput.value = example;
         exprInput.focus();
         exprInput.dispatchEvent(new Event('input'));
+      },
+    });
+  });
+  $('#alExprEditor').addEventListener('click', () => {
+    openScriptEditor({
+      title: 'Alert condition',
+      value: exprInput.value,
+      onApply(text) {
+        exprInput.value = text;
+        exprInput.dispatchEvent(new Event('input'));
+        localRule.check(false);
+        exprInput.focus();
       },
     });
   });
@@ -931,9 +1023,10 @@ export async function renderAlerts(el, ctx) {
       const fired = a.triggeredAt
         ? `fired ${timeAgo(a.triggeredAt)} at ${fmtQuote(a.triggerPrice, ccy)}`
         : '';
+      const channels = (a.channels || ['in_app']).map((name) => name.replace('_', '-')).join(' + ');
       const detail = kind === 'indicator'
-        ? `${esc(a.resolution)} bars · ${a.cooldownSeconds ? `cooldown ${a.cooldownSeconds}s` : 'every edge'}${fired ? ` · ${fired}` : ''}`
-        : (fired || (a.expiresAt ? `expires ${fmtDateTime(a.expiresAt)}` : 'waiting for the level'));
+        ? `${esc(a.resolution)} bars · ${a.cooldownSeconds ? `cooldown ${a.cooldownSeconds}s` : 'every edge'}${fired ? ` · ${fired}` : ''} · via ${esc(channels)}`
+        : `${fired || (a.expiresAt ? `expires ${fmtDateTime(a.expiresAt)}` : 'waiting for the level')} · via ${esc(channels)}`;
       return `
       <div class="alert-row ${a.triggeredAt ? 'triggered' : ''}">
         <div class="alert-main">
@@ -941,14 +1034,64 @@ export async function renderAlerts(el, ctx) {
           <div class="alert-cond">${esc(alertCondition(a, (value) => fmtQuote(value, ccy)))}</div>
           <div class="muted" style="font-size:10px">${detail}</div>
         </div>
-        <button class="alert-del" data-del="${esc(a.id)}" aria-label="Delete alert">${icon('trash')}</button>
+        <div style="display:flex;gap:4px">
+          <button class="alert-del" data-test="${esc(a.id)}" title="Send a test notification" aria-label="Test alert">${icon('bell')}</button>
+          <button class="alert-del" data-del="${esc(a.id)}" aria-label="Delete alert">${icon('trash')}</button>
+        </div>
       </div>`;
     }).join('');
     list.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       await ctx.removeAlert(b.dataset.del);
       paint();
     }));
+    list.querySelectorAll('[data-test]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        const result = await ctx.api.testAlertDelivery(b.dataset.test);
+        const parts = (result.results || []).map((item) => `${item.channel}: ${item.status}${item.error ? ` (${item.error})` : ''}`);
+        toast({
+          title: result.delivered ? 'Test notification sent' : 'Test notification failed',
+          message: parts.join(' · ') || 'No channels',
+          type: result.delivered ? 'success' : 'error',
+        });
+      } catch (err) {
+        toast({ title: 'Test failed', message: err.message, type: 'error' });
+      }
+    }));
   };
+
+  const paintDeliveries = async () => {
+    const box = $('#alDeliveries');
+    if (!box) return;
+    try {
+      const res = await ctx.api.alertDeliveries(7);
+      const rows = res.deliveries || [];
+      if (!rows.length) {
+        box.innerHTML = `<div class="empty" style="padding:14px 0">${icon('bell')}<span>No deliveries yet. Each fired alert lists its channels and send result here.</span></div>`;
+        return;
+      }
+      box.innerHTML = `<div class="alert-list">${rows.slice(0, 60).map((row) => {
+        const tone = row.status === 'delivered' ? 'green' : row.status === 'pending' ? 'gold' : '';
+        const detail = row.last_error ? ` · ${esc(row.last_error)}` : (row.target ? ` · ${esc(row.target)}` : '');
+        return `<div class="alert-row">
+          <div class="alert-main">
+            <div class="alert-sym">${esc(row.symbol || '')} <span class="tag ${tone}">${esc(row.channel)}</span> <span class="tag ${tone}">${esc(row.status)}</span></div>
+            <div class="alert-cond">${timeAgo(row.fired_at)} · price ${esc(row.price)} · attempts ${esc(row.attempts)}${detail}</div>
+          </div>
+        </div>`;
+      }).join('')}</div>`;
+    } catch (err) {
+      box.innerHTML = `<div class="muted" style="font-size:11px">Delivery log unavailable: ${esc(err.message)}</div>`;
+    }
+  };
+  $('#alRetryFailed')?.addEventListener('click', async () => {
+    try {
+      const res = await ctx.api.retryAlertDeliveries();
+      toast({ title: 'Retry requested', message: `${res.retried || 0} failed deliveries queued`, type: 'success' });
+      await paintDeliveries();
+    } catch (err) {
+      toast({ title: 'Retry failed', message: err.message, type: 'error' });
+    }
+  });
 
   $('#alForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -963,6 +1106,8 @@ export async function renderAlerts(el, ctx) {
         return;
       }
       const preset = ALERT_PRESETS.find((item) => item.expression === expression);
+      const delivery = deliveryFields();
+      if (!delivery) return;
       const created = await ctx.addAlert({
         symbol,
         kind: 'indicator',
@@ -971,19 +1116,24 @@ export async function renderAlerts(el, ctx) {
         cooldownSeconds: Number($('#alCooldown').value || 0),
         note: note || preset?.label || '',
         autoDeactivate: false,
+        ...delivery,
       });
       if (!created) return;
       toast({ title: 'Indicator alert created', message: `${symbol} · ${prettifyExpression(expression)}`, type: 'success' });
     } else {
       const target = Number($('#alTarget').value);
       if (!target || target <= 0) { toast({ title: 'Enter a target price', type: 'error' }); return; }
-      const created = await ctx.addAlert({ symbol, kind: 'price', condition: $('#alCond').value, target, note });
+      const delivery = deliveryFields();
+      if (!delivery) return;
+      const created = await ctx.addAlert({ symbol, kind: 'price', condition: $('#alCond').value, target, note, ...delivery });
       if (!created) return;
       toast({ title: 'Alert created', message: `${symbol} ${$('#alCond').value} ${fmtQuote(target, ctx.quotes?.get(symbol)?.currency)}`, type: 'success' });
     }
     paint();
+    paintDeliveries();
   });
   paint();
+  paintDeliveries();
 }
 
 /* ----------------------------------------------------------------- settings */

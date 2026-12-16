@@ -127,6 +127,31 @@ export const api = {
   previewAlert(body) {
     return request('/alerts/preview', { method: 'POST', body });
   },
+  alertChannels() {
+    return request('/alerts/channels');
+  },
+  alertDeliveries(days = 7) {
+    return request('/alerts/deliveries', { params: { days } });
+  },
+  retryAlertDeliveries(eventIds) {
+    return request('/alerts/deliveries/retry', {
+      method: 'POST',
+      body: eventIds ? { event_ids: eventIds } : {},
+    });
+  },
+  testAlertDelivery(alertId) {
+    return request(`/alerts/${encodeURIComponent(alertId)}/test`, { method: 'POST' });
+  },
+
+  // per-profile chart drawings (localStorage stays the offline cache)
+  drawings(symbol, adjust = 'adj') {
+    return request(`/drawings/${encodeURIComponent(symbol)}`, { params: { adjust } });
+  },
+  putDrawings(symbol, adjust, drawings) {
+    return request(`/drawings/${encodeURIComponent(symbol)}`, {
+      method: 'PUT', params: { adjust }, body: { drawings },
+    });
+  },
 
   // strategy tester (research over cached, delayed history; nothing executes)
   backtest(body) {
@@ -134,10 +159,10 @@ export const api = {
     return request('/backtest', { method: 'POST', body, timeout: 60000 });
   },
 
-  // expression screener (bounded symbol list; the server evaluates completed bars)
+  // expression screener (bounded live list, or a cached-only bulk scan)
   screen(body) {
-    // Up to 25 cold symbols at ~0.7s each can exceed the 20s default.
-    return request('/screen', { method: 'POST', body, timeout: 60000 });
+    // Bulk cached scans and cold live lists can exceed the 20s default.
+    return request('/screen', { method: 'POST', body, timeout: 120000 });
   },
 
   // paper trading (simulation over delayed quotes; no real orders)

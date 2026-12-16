@@ -8,7 +8,9 @@ import { layoutPanes } from './studies/layout.js';
 import { buildBars, isNonTime } from './chart-types.js';
 import { visibleBars } from './replay.js';
 import { paneStudies, overlayStudies, computeCache, seriesOf } from './studies/registry.js';
-import { newDrawingId } from './drawing-model.js';
+import {
+  newDrawingId, drawingSlots, moveDrawing, setDrawingAnchor,
+} from './drawing-model.js';
 
 const C = {
   bg0: '#070b08',
@@ -121,6 +123,7 @@ export class Chart {
     this.magnet = false;
     this.selectedId = null;
     this._pending = null; // staged multi-click drawing (channel, pitchfork)
+    this._drawDrag = null; // active drag of a selected drawing or its anchor
     this.printDrawings = [];
     this.position = null; // {qty, avgCost, takeProfit, stopLoss, marketValue, pnl}
     this.draft = null;
@@ -1662,6 +1665,58 @@ export class Chart {
     return this._hitTest(p);
   }
 
+  /** Anchor handle of the selected drawing under the pointer, or null. */
+  _handleAt(p, tolerance = 9) {
+    if (!this.selectedId || !this.scale) return null;
+    const drawing = this.drawings.find((d) => d.id === this.selectedId);
+    if (!drawing || drawing.visible === false) return null;
+    const { x, y } = this.scale;
+    for (const slot of drawingSlots(drawing)) {
+      let px; let price;
+      if (slot.point != null) {
+        const point = drawing.points?.[slot.point];
+        if (!point) continue;
+        px = x(this._tIndex(point.t)); price = point.p;
+      } else {
+        if (!slot.tKey) continue; // hline: no time handle, drag its body
+        px = x(this._tIndex(drawing[slot.tKey])); price = drawing[slot.pKey];
+      }
+      const py = y(price);
+      if (Math.hypot(p.x - px, p.y - py) <= tolerance) return { drawing, slot, x: px, y: py };
+    }
+    return null;
+  }
+
+  _moveDrawDrag(p) {
+    const dd = this._drawDrag;
+    const drawing = this.drawings.find((d) => d.id === dd.id);
+    const index = this._indexAt(p.x);
+    const price = this._priceAt(p.y);
+    if (!drawing || index == null || price == null) { this.dirty = true; return; }
+    let next;
+    if (dd.mode === 'handle') {
+      const ts = this.data[index]?.ts ?? null;
+      if (ts == null) { this.dirty = true; return; }
+      next = setDrawingAnchor(drawing, dd.slot, ts, this._snapPrice(index, price));
+    } else {
+      if (dd.startIndex == null || dd.startPrice == null) { this.dirty = true; return; }
+      const len = this.data.length;
+      const deltaBars = index - dd.startIndex;
+      const remapTime = (ts) => this.data[clamp(this._tIndex(ts) + deltaBars, 0, len - 1)].ts;
+      // A small threshold stops a click from counting as a one-pixel drag.
+      if (!dd.moved && Math.abs(p.x - dd.startX) < 2 && Math.abs(p.y - dd.startY) < 2) {
+        this.dirty = true;
+        return;
+      }
+      next = moveDrawing(drawing, remapTime, price - dd.startPrice);
+    }
+    if (JSON.stringify(next) !== JSON.stringify(drawing)) {
+      dd.moved = true;
+      this.drawings = this.drawings.map((d) => (d.id === dd.id ? next : d));
+    }
+    this.dirty = true;
+  }
+
   cancelPending() {
     this._pending = null;
     this.draft = null;
@@ -1685,6 +1740,18 @@ export class Chart {
     this._tap = this.replay?.active && e.button === 0 ? { x: p.x, y: p.y } : null;
 
     if (e.button === 0 && this.tool === 'cursor') {
+      // A handle of the selected drawing wins over everything else.
+      const handle = this._handleAt(p);
+      if (handle) {
+        this._drawDrag = {
+          mode: 'handle', id: handle.drawing.id, slot: handle.slot,
+          previous: this.drawings, moved: false, startX: p.x, startY: p.y,
+        };
+        this.drag = null;
+        this._tap = null;
+        this.dirty = true;
+        return;
+      }
       const onLabel = this._labelBoxes.some((box) => (
         p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h
       ));
@@ -1692,7 +1759,19 @@ export class Chart {
       if (picked) {
         this.selectDrawing(picked.id);
         // A price label keeps its old meaning: offer an alert at that level.
-        if (onLabel && this.onDrawingPick) this.onDrawingPick(picked);
+        if (onLabel && this.onDrawingPick) {
+          this.onDrawingPick(picked);
+          this.drag = null;
+          this._tap = null;
+          this.dirty = true;
+          return;
+        }
+        // Body drag: the drawing follows the pointer until release.
+        this._drawDrag = {
+          mode: 'move', id: picked.id, previous: this.drawings, moved: false,
+          startX: p.x, startY: p.y,
+          startIndex: this._indexAt(p.x), startPrice: this._priceAt(p.y),
+        };
         this.drag = null;
         this._tap = null;
         this.dirty = true;
@@ -1767,8 +1846,13 @@ export class Chart {
       return;
     }
     this.hoverIndex = this._indexAt(p.x);
+    if (this._drawDrag) {
+      this._moveDrawDrag(p);
+      return;
+    }
     if (this.tool === 'cursor') {
-      this.canvas.style.cursor = this._hitTest(p) ? 'pointer' : '';
+      const overHandle = this._handleAt(p);
+      this.canvas.style.cursor = overHandle ? 'crosshair' : (this._hitTest(p) ? 'move' : '');
     }
     if (this.drag && this.tool === 'cursor' && this.pointers.size === 1) {
       const { barW } = this.scale;
@@ -1809,6 +1893,12 @@ export class Chart {
   _up(e) {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinch = null;
+    if (this._drawDrag) {
+      const dd = this._drawDrag;
+      this._drawDrag = null;
+      // One change event on release keeps undo and saving to one step per drag.
+      if (dd.moved) this.onDrawingsChange(this.drawings, dd.previous);
+    }
     if (this.draft) {
       const draft = this.draft;
       this.draft = null;
@@ -1890,7 +1980,10 @@ export class Chart {
     else if (e.key === '-') { e.preventDefault(); this.zoom(1.18); }
     else if (e.key === 'Home' || e.key === '0') { e.preventDefault(); this.fit(); }
     else if (e.key === 'Escape') {
-      if (this._pending || this.draft) this.cancelPending();
+      if (this._drawDrag) {
+        this.drawings = this._drawDrag.previous;
+        this._drawDrag = null;
+      } else if (this._pending || this.draft) this.cancelPending();
       else this.setTool('cursor');
     }
     else return;

@@ -18,6 +18,7 @@ import { toast } from './ui.js';
 import { TF_BASE } from './util.js';
 import { ruleError } from './expr.js';
 import { attachRuleInput, openExpressionHelp } from './expr-ui.js';
+import { openScriptEditor } from './script-editor.js';
 
 export const STRATEGY_PRESETS = [
   {
@@ -351,13 +352,15 @@ export async function renderBacktest(el, ctx) {
               </label>
               <label>Entry — buy when true
                 <div class="rule-field">
-                  <input class="field mono" id="btEntry" value="${esc(config.entry)}" spellcheck="false" maxlength="400">
+                  <input class="field mono" id="btEntry" value="${esc(config.entry)}" spellcheck="false" maxlength="2000">
+                  <button type="button" class="btn btn-sm btn-ghost" id="btEntryEditor" aria-label="Open script editor" title="Open script editor">${icon('expand')}</button>
                 </div>
               </label>
               <div class="form-note rule-note" id="btEntryNote" aria-live="polite"></div>
               <label>Exit — sell when true
                 <div class="rule-field">
-                  <input class="field mono" id="btExit" value="${esc(config.exit)}" spellcheck="false" maxlength="400">
+                  <input class="field mono" id="btExit" value="${esc(config.exit)}" spellcheck="false" maxlength="2000">
+                  <button type="button" class="btn btn-sm btn-ghost" id="btExitEditor" aria-label="Open script editor" title="Open script editor">${icon('expand')}</button>
                 </div>
               </label>
               <div class="form-note rule-note" id="btExitNote" aria-live="polite"></div>
@@ -421,6 +424,22 @@ export async function renderBacktest(el, ctx) {
 
   const entryRule = attachRuleInput($('#btEntry', el), $('#btEntryNote', el));
   const exitRule = attachRuleInput($('#btExit', el), $('#btExitNote', el));
+
+  const openRuleEditor = (selector, title, rule) => {
+    const field = $(selector, el);
+    openScriptEditor({
+      title,
+      value: field.value,
+      onApply(text) {
+        field.value = text;
+        field.dispatchEvent(new Event('input'));
+        rule.check(false);
+        field.focus();
+      },
+    });
+  };
+  $('#btEntryEditor', el).addEventListener('click', () => openRuleEditor('#btEntry', 'Entry rule', entryRule));
+  $('#btExitEditor', el).addEventListener('click', () => openRuleEditor('#btExit', 'Exit rule', exitRule));
 
   $('#btHelp', el).addEventListener('click', (event) => {
     openExpressionHelp(event.currentTarget, {

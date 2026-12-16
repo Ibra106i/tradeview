@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS alerts (
     expression      TEXT,
     cooldown_seconds INTEGER NOT NULL DEFAULT 0,
     last_fired_at   TEXT,
-    last_bar_at     TEXT
+    last_bar_at     TEXT,
+    channels        TEXT NOT NULL DEFAULT 'in_app',
+    webhook_url     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS alert_events (
@@ -41,8 +43,24 @@ CREATE TABLE IF NOT EXISTS alert_events (
     delivered INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id        INTEGER NOT NULL REFERENCES alert_events(id) ON DELETE CASCADE,
+    alert_id        INTEGER NOT NULL,
+    channel         TEXT NOT NULL,
+    target          TEXT,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    next_attempt_at TEXT,
+    created_at      TEXT NOT NULL,
+    delivered_at    TEXT
+);
+
 CREATE INDEX IF NOT EXISTS alerts_active ON alerts(active, symbol);
 CREATE INDEX IF NOT EXISTS alert_events_alert ON alert_events(alert_id, fired_at);
+CREATE INDEX IF NOT EXISTS alert_deliveries_event ON alert_deliveries(event_id);
+CREATE INDEX IF NOT EXISTS alert_deliveries_status ON alert_deliveries(status, next_attempt_at);
 """
 
 
@@ -86,6 +104,8 @@ class AlertStore:
             "cooldown_seconds": "INTEGER NOT NULL DEFAULT 0",
             "last_fired_at": "TEXT",
             "last_bar_at": "TEXT",
+            "channels": "TEXT NOT NULL DEFAULT 'in_app'",
+            "webhook_url": "TEXT",
         }
         for name, ddl in additions.items():
             if name not in columns:
@@ -100,8 +120,8 @@ class AlertStore:
                 INSERT INTO alerts
                     (symbol, price, condition, resolution, name, message, active,
                      auto_deactivate, expires_at, created_at, last_price, kind,
-                     expression, cooldown_seconds)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?)
+                     expression, cooldown_seconds, channels, webhook_url)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload["symbol"],
@@ -116,6 +136,8 @@ class AlertStore:
                     payload.get("kind") or "price",
                     payload.get("expression"),
                     max(0, int(payload.get("cooldown_seconds") or 0)),
+                    ",".join(_channel_list(payload.get("channels"))) or "in_app",
+                    payload.get("webhook_url"),
                 ),
             )
             alert_id = int(cursor.lastrowid or 0)
@@ -124,9 +146,11 @@ class AlertStore:
     def update(self, alert_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         current = self.get(alert_id)
         fields: dict[str, Any] = {}
-        for key in ("name", "message", "resolution", "expires_at", "expression"):
+        for key in ("name", "message", "resolution", "expires_at", "expression", "webhook_url"):
             if key in payload:
                 fields[key] = payload[key]
+        if "channels" in payload:
+            fields["channels"] = ",".join(_channel_list(payload["channels"])) or "in_app"
         if "cooldown_seconds" in payload:
             fields["cooldown_seconds"] = max(0, int(payload["cooldown_seconds"] or 0))
         if "auto_deactivate" in payload:
@@ -166,7 +190,14 @@ class AlertStore:
 
     def record_fire(self, alert_id: int, price: float, *, deactivate: bool) -> dict[str, Any]:
         now = self._clock()
+        stamp = now.isoformat()
         with self._connect() as connection:
+            row = connection.execute(
+                "SELECT channels, webhook_url FROM alerts WHERE id = ?", (alert_id,)
+            ).fetchone()
+            if row is None:
+                raise AlertNotFound(f"alert {alert_id} not found")
+            channels = _channel_list(row["channels"])
             connection.execute(
                 """
                 UPDATE alerts SET fire_count = fire_count + 1, fired_at = ?,
@@ -174,13 +205,45 @@ class AlertStore:
                     active = CASE WHEN ? THEN 0 ELSE active END
                 WHERE id = ?
                 """,
-                (now.isoformat(), now.isoformat(), float(price), 1 if deactivate else 0, alert_id),
+                (stamp, stamp, float(price), 1 if deactivate else 0, alert_id),
             )
-            connection.execute(
+            cursor = connection.execute(
                 "INSERT INTO alert_events (alert_id, fired_at, price, delivered) VALUES (?, ?, ?, 0)",
-                (alert_id, now.isoformat(), float(price)),
+                (alert_id, stamp, float(price)),
             )
-        return self.get(alert_id)
+            event_id = int(cursor.lastrowid or 0)
+            for channel in channels:
+                target = row["webhook_url"] if channel == "webhook" else None
+                # In-app delivery is the event row itself: it is complete at once.
+                delivered = channel == "in_app"
+                connection.execute(
+                    """
+                    INSERT INTO alert_deliveries
+                        (event_id, alert_id, channel, target, status, attempts,
+                         created_at, delivered_at, next_attempt_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        alert_id,
+                        channel,
+                        target,
+                        "delivered" if delivered else "pending",
+                        1 if delivered else 0,
+                        stamp,
+                        stamp if delivered else None,
+                        None if delivered else stamp,
+                    ),
+                )
+            if all(channel == "in_app" for channel in channels):
+                connection.execute(
+                    "UPDATE alert_events SET delivered = 1 WHERE id = ?", (event_id,)
+                )
+            alert = connection.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone()
+        data = _alert(alert)
+        data["event_id"] = event_id
+        data["delivered"] = all(channel == "in_app" for channel in channels)
+        return data
 
     def set_last_price(self, alert_id: int, price: float) -> None:
         with self._connect() as connection:
@@ -253,7 +316,7 @@ class AlertStore:
                 f"""
                 SELECT e.id, e.alert_id, e.fired_at, e.price, e.delivered,
                        a.symbol, a.condition, a.name, a.message, a.price AS threshold,
-                       a.kind, a.expression
+                       a.kind, a.expression, a.channels
                 FROM alert_events e JOIN alerts a ON a.id = e.alert_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY e.fired_at DESC, e.id DESC LIMIT ?
@@ -264,16 +327,176 @@ class AlertStore:
         for row in rows:
             event = dict(row)
             event["delivered"] = bool(event["delivered"])
+            event["channels"] = _channel_list(event.get("channels"))
+            event["delivery"] = ",".join(event["channels"])
             if event.get("kind") in ("indicator", "expression"):
                 event["threshold"] = None
             events.append(event)
         return events
+
+    # -------------------------------------------------------------- deliveries
+    def pending_deliveries(
+        self, now_iso: str | None = None, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Pending email/webhook deliveries that are due for an attempt."""
+        stamp = now_iso or self._clock().isoformat()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT d.id, d.event_id, d.alert_id, d.channel, d.target,
+                       d.status, d.attempts, d.last_error, d.next_attempt_at,
+                       d.created_at, d.delivered_at,
+                       e.fired_at, e.price, a.symbol, a.kind, a.expression,
+                       a.name, a.message, a.price AS threshold, a.channels
+                FROM alert_deliveries d
+                JOIN alert_events e ON e.id = d.event_id
+                JOIN alerts a ON a.id = d.alert_id
+                WHERE d.status = 'pending'
+                  AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+                ORDER BY d.id ASC LIMIT ?
+                """,
+                (stamp, max(1, min(int(limit), 500))),
+            ).fetchall()
+        return [_delivery(row) for row in rows]
+
+    def finish_delivery(
+        self,
+        delivery_id: int,
+        *,
+        status: str,
+        error: str | None = None,
+        target: str | None = None,
+        next_attempt_at: str | None = None,
+    ) -> dict[str, Any]:
+        now = self._clock().isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE alert_deliveries SET status = ?, attempts = attempts + 1,
+                    last_error = ?, target = COALESCE(?, target),
+                    next_attempt_at = ?, delivered_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    error,
+                    target,
+                    next_attempt_at if status == "pending" else None,
+                    now if status == "delivered" else None,
+                    int(delivery_id),
+                ),
+            )
+            row = connection.execute(
+                "SELECT event_id FROM alert_deliveries WHERE id = ?", (int(delivery_id),)
+            ).fetchone()
+            if row is not None:
+                self._refresh_event_delivered(connection, int(row["event_id"]))
+            delivery = connection.execute(
+                "SELECT * FROM alert_deliveries WHERE id = ?", (int(delivery_id),)
+            ).fetchone()
+        return dict(delivery) if delivery is not None else {}
+
+    @staticmethod
+    def _refresh_event_delivered(connection: sqlite3.Connection, event_id: int) -> None:
+        pending = connection.execute(
+            "SELECT COUNT(*) AS n FROM alert_deliveries WHERE event_id = ? AND status != 'delivered'",
+            (event_id,),
+        ).fetchone()["n"]
+        connection.execute(
+            "UPDATE alert_events SET delivered = ? WHERE id = ?",
+            (1 if int(pending) == 0 else 0, event_id),
+        )
+
+    def event_deliveries(self, event_id: int) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM alert_deliveries WHERE event_id = ? ORDER BY id ASC",
+                (int(event_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def deliveries(
+        self,
+        *,
+        days: int = 7,
+        alert_id: int | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses = ["e.fired_at >= ?"]
+        params: list[Any] = [_days_ago(days, self._clock)]
+        if alert_id is not None:
+            clauses.append("d.alert_id = ?")
+            params.append(int(alert_id))
+        params.append(max(1, min(int(limit), 1000)))
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT d.id, d.event_id, d.alert_id, d.channel, d.target, d.status,
+                       d.attempts, d.last_error, d.next_attempt_at, d.created_at,
+                       d.delivered_at, e.fired_at, e.price, a.symbol
+                FROM alert_deliveries d
+                JOIN alert_events e ON e.id = d.event_id
+                JOIN alerts a ON a.id = d.alert_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY d.id DESC LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def retry_deliveries(self, event_ids: Iterable[int] | None = None) -> int:
+        """Put failed deliveries back in the queue."""
+        now = self._clock().isoformat()
+        cleaned = [int(item) for item in (event_ids or [])]
+        clauses = ["status = 'failed'"]
+        params: list[Any] = []
+        if cleaned:
+            clauses.append(f"event_id IN ({','.join('?' for _ in cleaned)})")
+            params.extend(cleaned)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT DISTINCT event_id FROM alert_deliveries WHERE {' AND '.join(clauses)}",
+                params,
+            ).fetchall()
+            cursor = connection.execute(
+                f"UPDATE alert_deliveries SET status = 'pending', attempts = 0, "
+                f"last_error = NULL, next_attempt_at = ? WHERE {' AND '.join(clauses)}",
+                (now, *params),
+            )
+            for row in rows:
+                self._refresh_event_delivered(connection, int(row["event_id"]))
+        return int(cursor.rowcount)
+
+
+def _channel_list(raw: Any) -> list[str]:
+    """Normalise stored channels (comma text or list) to a clean list."""
+    if raw is None:
+        return ["in_app"]
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(part).strip() for part in raw if str(part).strip()]
+    else:
+        items = []
+    seen: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.append(item)
+    return seen or ["in_app"]
+
+
+def _delivery(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["channels"] = _channel_list(data.get("channels"))
+    return data
 
 
 def _alert(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["active"] = bool(data["active"])
     data["auto_deactivate"] = bool(data["auto_deactivate"])
+    data["channels"] = _channel_list(data.get("channels"))
+    data["delivery"] = ",".join(data["channels"])
     data["delivered"] = False
     data.setdefault("kind", "price")
     data["cooldown_seconds"] = int(data.get("cooldown_seconds") or 0)
@@ -283,10 +506,11 @@ def _alert(row: sqlite3.Row) -> dict[str, Any]:
     return data
 
 
-def _days_ago(days: int) -> str:
+def _days_ago(days: int, clock=None) -> str:
     from datetime import timedelta
 
-    return (utc_now() - timedelta(days=max(1, int(days)))).isoformat()
+    current = (clock or utc_now)()
+    return (current - timedelta(days=max(1, int(days)))).isoformat()
 
 
 __all__ = ["AlertNotFound", "AlertStore"]

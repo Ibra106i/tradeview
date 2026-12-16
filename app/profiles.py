@@ -19,10 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from app.accounts import DEFAULT_PROFILE, PROFILES, PROFILE_BY_SLUG
+from app.services.alert_delivery import AlertDelivery, DeliveryConfig
 from app.services.alerts import AlertService
 from app.services.paper import PaperService
 from app.services.quotes import QuoteService
 from app.storage.alerts import AlertStore
+from app.storage.drawings import DrawingStore
 from app.storage.paper import PaperStore
 from app.storage.state_db import StateDB
 
@@ -41,6 +43,7 @@ class ProfileState:
     paper: PaperService
     alert_store: AlertStore
     alerts: AlertService
+    drawing_store: DrawingStore
 
     def ensure_account(self) -> dict[str, Any] | None:
         """Create the starting paper account if this profile has none yet."""
@@ -89,6 +92,7 @@ def build_profiles(
     history: Any | None = None,
     *,
     recheck_seconds: float = 0.0,
+    delivery_config: DeliveryConfig | None = None,
 ) -> dict[str, ProfileState]:
     """Open one set of stores and services per profile."""
     _migrate_legacy_state(data_dir, DEFAULT_PROFILE)
@@ -98,6 +102,8 @@ def build_profiles(
         path.parent.mkdir(parents=True, exist_ok=True)
         paper_store = PaperStore(path)
         alert_store = AlertStore(path)
+        drawing_store = DrawingStore(path)
+        delivery = AlertDelivery(alert_store, delivery_config)
         profiles[profile.slug] = ProfileState(
             slug=profile.slug,
             display=profile.name,
@@ -105,8 +111,13 @@ def build_profiles(
             paper_store=paper_store,
             paper=PaperService(paper_store, quotes),
             alert_store=alert_store,
+            drawing_store=drawing_store,
             alerts=AlertService(
-                alert_store, quotes, history=history, recheck_seconds=recheck_seconds
+                alert_store,
+                quotes,
+                history=history,
+                delivery=delivery,
+                recheck_seconds=recheck_seconds,
             ),
         )
     return profiles

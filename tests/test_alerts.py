@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.models import Candle, Quote, utc_now
+from app.services.alert_delivery import AlertDelivery, DeliveryConfig
 from app.services.alerts import AlertService, parse_expiration, should_fire
 from app.storage.alerts import AlertNotFound, AlertStore
 
@@ -138,7 +139,7 @@ async def test_crossing_needs_two_samples_then_fires_and_deactivates(store, quot
     assert event["alert_id"] == alert["id"]
     assert event["price"] == 112.0
     assert event["threshold"] == 110.0
-    assert event["delivered"] is False
+    assert event["delivered"] is True  # in-app delivery is immediate
     assert event["auto_deactivated"] is True
 
     updated = store.get(alert["id"])
@@ -256,7 +257,7 @@ def test_fire_log_reports_threshold_and_in_app_delivery(client):
     assert event["alert_id"] == alert_id
     assert event["threshold"] == 120.0
     assert event["price"] == 121.5
-    assert event["delivered"] is False
+    assert event["delivered"] is True
 
 # ------------------------------------------------------- expression alerts (v2)
 class FakeHistory:
@@ -357,7 +358,7 @@ async def test_expression_alert_fires_on_the_crossing_bar_and_logs(expr_env):
     assert event["price"] == 102.0
     assert event["value"] == 102.0
     assert event["bar_at"] == env.history.candles[-1].ts.isoformat()
-    assert event["delivered"] is False
+    assert event["delivered"] is True
 
     updated = env.store.get(alert["id"])
     assert updated["fire_count"] == 1
@@ -585,4 +586,254 @@ def test_patch_can_change_the_expression_and_cooldown(client):
     broken = client.patch(f"/alerts/{created['id']}", json={"expression": "rsi("})
     assert broken.status_code == 400
     assert broken.json()["detail"]["code"] == "invalid_expression"
+
+
+# ------------------------------------------------------- delivery channels (v3)
+def test_alert_channels_validation_and_create(client):
+    default = _create(client)
+    assert default.status_code == 201
+    assert default.json()["channels"] == ["in_app"]
+    assert default.json()["delivery"] == "in_app"
+
+    webhook_missing_url = _create(client, channels=["in_app", "webhook"])
+    assert webhook_missing_url.status_code == 422
+
+    bad_url = _create(
+        client, channels=["webhook"], webhook_url="ftp://example.com/hook"
+    )
+    assert bad_url.status_code == 422
+
+    bad_channel = _create(client, channels=["sms"])
+    assert bad_channel.status_code == 422
+
+    created = _create(
+        client,
+        channels=["in_app", "webhook"],
+        webhook_url="https://example.com/hook",
+    )
+    assert created.status_code == 201
+    body = created.json()
+    assert body["channels"] == ["in_app", "webhook"]
+    assert body["delivery"] == "in_app,webhook"
+    assert body["webhook_url"] == "https://example.com/hook"
+
+    listed = client.get("/alerts").json()
+    assert listed["delivery"] == "in_app,webhook"
+
+    switched = client.patch(f"/alerts/{body['id']}", json={"channels": ["email"]})
+    assert switched.status_code == 200
+    assert switched.json()["channels"] == ["email"]
+    # A webhook channel without a URL is rejected on update too.
+    missing = client.patch(
+        f"/alerts/{body['id']}", json={"channels": ["webhook"], "webhook_url": None}
+    )
+    assert missing.status_code == 400
+    patched = client.patch(
+        f"/alerts/{body['id']}",
+        json={"channels": ["in_app", "email"], "webhook_url": None},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["channels"] == ["in_app", "email"]
+
+
+class FakeSender:
+    def __init__(self, fail_times=0):
+        self.fail_times = fail_times
+        self.calls = []
+
+    async def email(self, row, config):
+        self.calls.append(("email", row.get("symbol"), row.get("price")))
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise RuntimeError("smtp said no")
+
+    async def webhook(self, target, payload, timeout):
+        self.calls.append(("webhook", target, payload.get("symbol")))
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise RuntimeError("webhook said no")
+
+
+class MovingClock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+async def test_webhook_delivery_succeeds_and_logs(expr_env):
+    clock = MovingClock(expr_env.now)
+    store = AlertStore(expr_env.store.path, clock=clock)
+    sender = FakeSender()
+    config = DeliveryConfig(max_attempts=3, retry_seconds=60.0)
+    delivery = AlertDelivery(store, config, clock=clock, webhook_sender=sender.webhook)
+    service = AlertService(store, expr_env.quotes, history=expr_env.history, delivery=delivery, clock=clock)
+    alert = store.create(
+        {
+            "symbol": "AAPL",
+            "price": 103.0,
+            "condition": "greater",
+            "auto_deactivate": False,
+            "channels": ["in_app", "webhook"],
+            "webhook_url": "https://example.com/hook",
+        }
+    )
+    expr_env.quotes.prices["AAPL"] = 105.0
+    fired = await service.evaluate()
+    assert len(fired) == 1
+    assert fired[0]["delivered"] is True
+    assert [item["channel"] for item in fired[0]["deliveries"]] == ["in_app", "webhook"]
+    assert sender.calls == [("webhook", "https://example.com/hook", "AAPL")]
+    log = store.deliveries()
+    assert {row["channel"]: row["status"] for row in log} == {
+        "in_app": "delivered",
+        "webhook": "delivered",
+    }
+    assert any(row["target"] == "https://example.com/hook" for row in log)
+    assert store.events()[0]["delivered"] is True
+    assert store.get(alert["id"])["active"] is True
+
+
+async def test_webhook_failure_retries_then_fails_and_can_be_retried(expr_env):
+    clock = MovingClock(expr_env.now)
+    store = AlertStore(expr_env.store.path, clock=clock)
+    sender = FakeSender(fail_times=3)
+    config = DeliveryConfig(max_attempts=3, retry_seconds=60.0)
+    delivery = AlertDelivery(store, config, clock=clock, webhook_sender=sender.webhook)
+    service = AlertService(store, expr_env.quotes, history=expr_env.history, delivery=delivery, clock=clock)
+    store.create(
+        {
+            "symbol": "AAPL",
+            "price": 103.0,
+            "condition": "greater",
+            "auto_deactivate": False,
+            "channels": ["webhook"],
+            "webhook_url": "https://example.com/hook",
+        }
+    )
+    expr_env.quotes.prices["AAPL"] = 105.0
+
+    fired = await service.evaluate()
+    assert fired[0]["delivered"] is False
+    pending = store.deliveries()[0]
+    assert pending["status"] == "pending" and pending["attempts"] == 1
+    assert "webhook said no" in pending["last_error"]
+    assert store.events()[0]["delivered"] is False
+
+    # Before the backoff expires, nothing is attempted.
+    assert await delivery.process_pending() == []
+
+    clock.now = clock.now + timedelta(seconds=61)
+    await delivery.process_pending()
+    second = store.deliveries()[0]
+    assert second["status"] == "pending" and second["attempts"] == 2
+
+    clock.now = clock.now + timedelta(seconds=121)
+    await delivery.process_pending()
+    failed = store.deliveries()[0]
+    assert failed["status"] == "failed" and failed["attempts"] == 3
+
+    # A manual retry puts failed rows back in the queue and sends at once.
+    assert store.retry_deliveries() == 1
+    await delivery.process_pending()
+    done = store.deliveries()[0]
+    assert done["status"] == "delivered"
+    assert store.events()[0]["delivered"] is True
+
+
+async def test_email_requires_configuration_and_uses_smtp_when_present(expr_env):
+    clock = MovingClock(expr_env.now)
+    store = AlertStore(expr_env.store.path, clock=clock)
+    sender = FakeSender()
+    unconfigured = AlertDelivery(store, DeliveryConfig(), clock=clock, email_sender=sender.email)
+    store.create(
+        {
+            "symbol": "AAPL",
+            "price": 103.0,
+            "condition": "greater",
+            "auto_deactivate": False,
+            "channels": ["email"],
+        }
+    )
+    expr_env.quotes.prices["AAPL"] = 105.0
+    service = AlertService(
+        store, expr_env.quotes, history=expr_env.history, delivery=unconfigured, clock=clock
+    )
+    fired = await service.evaluate()
+    assert fired[0]["delivered"] is False
+    row = store.deliveries()[0]
+    assert row["status"] == "failed"
+    assert "not configured" in row["last_error"]
+    assert sender.calls == []
+
+    configured = DeliveryConfig(
+        smtp_host="smtp.example.com", smtp_to="alerts@example.com", smtp_from="tv@example.com"
+    )
+    assert configured.email_configured is True
+    store.create(
+        {
+            "symbol": "MSFT",
+            "price": 50.0,
+            "condition": "greater",
+            "auto_deactivate": False,
+            "channels": ["email"],
+        }
+    )
+    expr_env.quotes.prices["MSFT"] = 60.0
+    delivery = AlertDelivery(store, configured, clock=clock, email_sender=sender.email)
+    service = AlertService(
+        store, expr_env.quotes, history=expr_env.history, delivery=delivery, clock=clock
+    )
+    await service.evaluate()
+    email_delivery = next(row for row in store.deliveries() if row["symbol"] == "MSFT")
+    assert email_delivery["status"] == "delivered"
+    assert email_delivery["target"] == "alerts@example.com"
+    assert ("email", "MSFT", 60.0) in sender.calls
+
+
+def test_delivery_routes_channels_log_and_test_send(client):
+    profile = client.app.state.profiles["ibrahim"]
+    sent = []
+
+    def fake_webhook(target, payload, timeout):
+        sent.append((target, payload["symbol"], payload["event"]))
+
+    profile.alerts.delivery._webhook_sender = fake_webhook
+
+    channels = client.get("/alerts/channels").json()
+    names = {item["channel"]: item for item in channels["channels"]}
+    assert set(names) == {"in_app", "email", "webhook"}
+    assert names["in_app"]["available"] is True
+    assert names["email"]["available"] is False
+
+    created = _create(
+        client,
+        channels=["in_app", "webhook"],
+        webhook_url="https://example.com/hook",
+    ).json()
+    alert_id = created["id"]
+
+    test = client.post(f"/alerts/{alert_id}/test")
+    assert test.status_code == 200
+    body = test.json()
+    assert body["delivered"] is True
+    assert [item["channel"] for item in body["results"]] == ["in_app", "webhook"]
+    assert sent == [("https://example.com/hook", "AAPL", "alert.fired")]
+
+    store = profile.alert_store
+    fired = store.record_fire(alert_id, 121.0, deactivate=False)
+    deliveries = store.event_deliveries(fired["event_id"])
+    assert {row["channel"]: row["status"] for row in deliveries} == {
+        "in_app": "delivered",
+        "webhook": "pending",
+    }
+    # Nothing has processed the queued webhook yet.
+    log = client.get("/alerts/deliveries").json()
+    assert log["count"] == 2
+    assert any(row["status"] == "pending" for row in log["deliveries"])
+
+    retry = client.post("/alerts/deliveries/retry", json={}).json()
+    assert retry["retried"] == 0  # pending rows are left to the loop, not failed
+    assert client.post("/alerts/999/test").status_code == 404
 

@@ -105,6 +105,19 @@ class Settings(BaseSettings):
     # and timeframe. Bars are the unit of truth, not the poll.
     alert_expr_recheck_seconds: float = 60.0
 
+    # Alert delivery channels. In-app always works. Email needs an SMTP relay
+    # (host, recipient and sender). Webhook URLs are set per alert.
+    alert_smtp_host: str | None = None
+    alert_smtp_port: int = 587
+    alert_smtp_username: str | None = None
+    alert_smtp_password: str | None = None
+    alert_smtp_from: str | None = None
+    alert_smtp_to: str | None = None
+    alert_smtp_starttls: bool = True
+    alert_webhook_timeout_seconds: float = 10.0
+    alert_delivery_max_attempts: int = 3
+    alert_delivery_retry_seconds: float = 60.0
+
     @field_validator("data_dir")
     @classmethod
     def _resolve_data_dir(cls, value: Path) -> Path:
@@ -120,6 +133,11 @@ class Settings(BaseSettings):
         "session_secret",
         "mcp_token",
         "public_host",
+        "alert_smtp_host",
+        "alert_smtp_username",
+        "alert_smtp_password",
+        "alert_smtp_from",
+        "alert_smtp_to",
         mode="before",
     )
     @classmethod
