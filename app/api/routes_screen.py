@@ -16,6 +16,7 @@ upstream calls behind one request. Symbols with no cached bars come back as
 from __future__ import annotations
 
 import asyncio
+import inspect
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -78,6 +79,23 @@ class ScreenIn(BaseModel):
         return raw
 
 
+async def _cached_history(
+    history: Any, symbol: str, timeframe: Timeframe, start: Any, now: Any
+) -> Any:
+    """Read the local cache on a worker thread.
+
+    ``get_cached_history`` is synchronous and reads parquet with pandas, so it
+    must not run on the event loop. A test double may still be async; awaiting
+    its result keeps both shapes working.
+    """
+    result = await asyncio.to_thread(
+        history.get_cached_history, symbol, timeframe, start, now, adjusted=True
+    )
+    if inspect.isawaitable(result):
+        result = await result
+    return result
+
+
 async def _evaluate_symbol(
     history: Any,
     symbol: str,
@@ -91,9 +109,7 @@ async def _evaluate_symbol(
     """One row of the screen; provider problems become row errors, not a 500."""
     try:
         if cached_only:
-            result = await history.get_cached_history(
-                symbol, timeframe, start, now, adjusted=True
-            )
+            result = await _cached_history(history, symbol, timeframe, start, now)
             if result is None:
                 return {
                     "symbol": symbol,
@@ -110,12 +126,12 @@ async def _evaluate_symbol(
     except ValueError as exc:
         return {"symbol": symbol, "match": None, "error": "invalid_request", "message": str(exc)}
 
-    bars = completed_bars(result.candles, timeframe, now)
+    bars = await asyncio.to_thread(completed_bars, result.candles, timeframe, now)
     if not bars:
         return {"symbol": symbol, "match": None, "error": "no_history", "message": "no completed bars"}
 
     try:
-        outcome = evaluate_condition(expression, bars)
+        outcome = await asyncio.to_thread(evaluate_condition, expression, bars)
     except ExprError as exc:  # pragma: no cover - validated before the fan-out
         return {"symbol": symbol, "match": None, "error": "invalid_expression", "message": str(exc)}
 

@@ -373,7 +373,7 @@ class HistoryService:
             actions_applied=actions_applied,
         )
 
-    async def get_cached_history(
+    def get_cached_history(
         self,
         symbol: str,
         timeframe: Timeframe,
@@ -385,6 +385,8 @@ class HistoryService:
 
         Returns ``None`` when the symbol has no cached bars in the range, so a
         bulk scan can tell uncached symbols apart from symbols with no match.
+        This is synchronous on purpose: callers run it in a worker thread so a
+        whole-market scan cannot block the event loop.
         """
         symbol = validate_symbol(symbol)
         start = to_utc(start)

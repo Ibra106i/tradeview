@@ -239,3 +239,49 @@ def test_market_scan_requires_cached_only(client):
     assert response.status_code == 422
     empty = _post(client, expression="close > 1")
     assert empty.status_code == 422
+
+
+class SyncCachedHistory(FakeHistory):
+    """Synchronous cached-only reader, like the real HistoryService."""
+
+    def __init__(self, cached):
+        super().__init__({})
+        self.cached = cached
+        self.threads: list = []
+
+    async def get_history(self, *args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("cached scan must not call get_history")
+
+    def get_cached_history(self, symbol, timeframe, start, end, adjusted=True):
+        import threading
+
+        self.threads.append(threading.current_thread())
+        if symbol not in self.cached:
+            return None
+        return SimpleNamespace(
+            candles=self.cached[symbol], providers=("cache",), adjusted=True, stale=True
+        )
+
+
+def test_cached_scan_runs_on_a_worker_thread(client):
+    now = _today()
+    history = SyncCachedHistory(
+        {"AAPL": series("AAPL", [100 + i for i in range(40)], end=now)}
+    )
+    client.app.state.history_service = history
+    response = _post(
+        client, symbols=["AAPL"], expression="close > sma(close, 5)", cached_only=True
+    )
+    assert response.status_code == 200
+    assert response.json()["matched"] == ["AAPL"]
+    assert len(history.threads) == 1
+    # The reader runs on the default executor, not on the event-loop thread.
+    assert "asyncio" in history.threads[0].name.lower()
+
+
+def test_real_cached_history_is_synchronous():
+    import inspect
+
+    from app.services.history import HistoryService
+
+    assert not inspect.iscoroutinefunction(HistoryService.get_cached_history)
