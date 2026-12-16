@@ -248,6 +248,9 @@ class AlertDelivery:
         self._clock = clock
         self._email_sender = email_sender or _smtp_send
         self._webhook_sender = webhook_sender or _http_post_json
+        # One pass at a time: the alert loop and the retry route share this
+        # delivery instance, and two passes could pick the same pending row.
+        self._lock = asyncio.Lock()
 
     async def _call(self, fn: Callable[..., Any], *args: Any) -> Any:
         # SMTP is blocking socket I/O; run sync senders in a worker thread so a
@@ -260,12 +263,13 @@ class AlertDelivery:
         return result
 
     async def process_pending(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        now = self._clock()
-        rows = self.store.pending_deliveries(now.isoformat(), limit=limit)
-        results: list[dict[str, Any]] = []
-        for row in rows:
-            results.append(await self._attempt(row, now))
-        return results
+        async with self._lock:
+            now = self._clock()
+            rows = self.store.pending_deliveries(now.isoformat(), limit=limit)
+            results: list[dict[str, Any]] = []
+            for row in rows:
+                results.append(await self._attempt(row, now))
+            return results
 
     async def _attempt(self, row: dict[str, Any], now: datetime) -> dict[str, Any]:
         channel = str(row.get("channel") or "")

@@ -7,6 +7,7 @@ the API contract the UI and the adapter share.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -857,6 +858,34 @@ async def test_synchronous_senders_run_off_the_event_loop(tmp_path):
     assert seen["sync"] != main_thread
     assert await delivery._call(async_sender, 1) == 3
     assert seen["async"] == main_thread
+
+
+async def test_concurrent_process_pending_sends_each_row_once(tmp_path):
+    clock = MovingClock(utc_now().replace(microsecond=0))
+    store = AlertStore(tmp_path / "a.db", clock=clock)
+    alert = store.create(
+        {
+            "symbol": "AAPL",
+            "price": 100.0,
+            "condition": "greater",
+            "auto_deactivate": False,
+            "channels": ["webhook"],
+            "webhook_url": "https://example.com/hook",
+        }
+    )
+    store.record_fire(alert["id"], 101.0, deactivate=False)
+    calls = []
+
+    async def slow_sender(target, payload, timeout):
+        await asyncio.sleep(0.02)
+        calls.append(target)
+
+    delivery = AlertDelivery(
+        store, DeliveryConfig(max_attempts=3), clock=clock, webhook_sender=slow_sender
+    )
+    await asyncio.gather(delivery.process_pending(), delivery.process_pending())
+    assert calls == ["https://example.com/hook"]
+    assert store.deliveries()[0]["status"] == "delivered"
 
 
 def test_webhook_url_requires_http_host_and_no_credentials(client):
